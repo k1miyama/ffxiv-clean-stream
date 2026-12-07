@@ -22,9 +22,12 @@ void LocalizeDiagnostic(UiLanguage language, const wchar_t* english,
 inline constexpr wchar_t kControlTitle[] =
     L"FFXIV Clean Stream — Standalone Controls";
 inline constexpr wchar_t kIntroText[] =
-    L"1. Start FFXIV and make sure the MMOMinion GUI is visible.\r\n"
-    L"2. Choose your settings, then click Start / Resume.\r\n"
+    L"1. Start FFXIV and wait for the MMOMinion GUI.\r\n"
+    L"2. Click Start / Resume to begin automatic capture.\r\n"
     L"3. In Discord, share ‘FFXIV Clean Stream’ — not FFXIV.";
+inline constexpr wchar_t kAutomaticCaptureText[] =
+    L"Native resolution; frame rate follows the game.\r\n"
+    L"For native-size window sharing, click Match game size.";
 inline constexpr wchar_t kInitialStatus[] =
     L"Nothing is attached. This app will not touch FFXIV until you click Start / Resume.";
 

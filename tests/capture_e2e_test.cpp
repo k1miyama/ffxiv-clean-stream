@@ -11,6 +11,35 @@ namespace {
 
 enum class TestPath { HostNtName, HostNtHandle, HostLegacy };
 
+bool RequestNativeResizeAndWaitForNewFrame(
+    FcsTestGameIpc* game, FcsIpcV1* capture, HANDLE frameEvent,
+    LONG64 oldGeneration, LONG64 oldFrameId) {
+    const LONG64 oldOverlayRuns = game->overlayRuns;
+    // Request 2 selects 2560x1440 in the hidden synthetic fixture. Request 1
+    // remains the existing 128x80 lifecycle resize used by the other tests.
+    InterlockedExchange(&game->resizeRequested, 2);
+    const ULONGLONG deadline = GetTickCount64() + 10000;
+    while (GetTickCount64() < deadline) {
+        // This also services the forced controller-owned resource handshake.
+        if (!WaitForCleanFrame(capture, frameEvent)) return false;
+        if (game->state == FCS_TEST_GAME_ERROR) {
+            wprintf(L"FAIL: native-resolution fixture: %ls\n", game->message);
+            return false;
+        }
+        if (game->resizeCompleted == 2 && game->resizedWidth == 2560 &&
+            game->resizedHeight == 1440 && capture->generation > oldGeneration &&
+            !(capture->generation & 1) && capture->frameId > oldFrameId &&
+            capture->width == 2560 && capture->height == 1440 &&
+            game->overlayRuns > oldOverlayRuns) return true;
+        Sleep(10);
+    }
+    wprintf(L"FAIL: no native 2560x1440 frame after ResizeBuffers "
+            L"(capture=%ux%u, game=%ldx%ld, resize=%ld)\n",
+            capture->width, capture->height, game->resizedWidth,
+            game->resizedHeight, game->resizeCompleted);
+    return false;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -184,13 +213,34 @@ int main(int argc, char** argv) {
             break;
         }
 
+        const LONG64 smallFrameId = captureIpc->frameId;
+        if (testPath == TestPath::HostNtHandle) {
+            InterlockedOr(&captureIpc->command,
+                          FCS_COMMAND_TEST_REJECT_HOST_NT_NAME);
+        }
+        if (!RequestNativeResizeAndWaitForNewFrame(
+                testIpc, captureIpc, captureFrameEvent,
+                resizedMetadata.generation, smallFrameId)) break;
+        StableMetadata nativeMetadata{};
+        if (!ReadStableMetadata(captureIpc, nativeMetadata) ||
+            nativeMetadata.sharingMode != expectedHostMode ||
+            nativeMetadata.resourceRequestId == resizedMetadata.resourceRequestId ||
+            ForcedHostRequestCount() != expectedInitialRequests + 2) {
+            wprintf(L"FAIL: native-resolution resize did not replace the "
+                    L"expected sharing ring\n");
+            break;
+        }
+        if (!VerifyCapturedPixels(captureIpc, nativeMetadata, 2560, 1440,
+                                  L"Native 1440p", redPixelCount)) break;
+
         const wchar_t* pathName = testPath == TestPath::HostNtName
             ? L"host NT name"
             : (testPath == TestPath::HostNtHandle
                    ? L"host duplicated NT handle"
                    : L"host legacy handle");
-        wprintf(L"PASS: %ls capture survived ResizeBuffers; native HUD "
-                L"retained and red overlay excluded\n",
+        wprintf(L"PASS: %ls capture survived ResizeBuffers to native 1440p; "
+                L"shadows, one-pixel detail and native HUD retained exactly; "
+                L"red overlay excluded\n",
                 pathName);
         wprintf(L"Synthetic frames=%lld, overlay runs=%lld, resize count=%ld, "
                 L"clean copies=%lld, busy drops=%lld\n",

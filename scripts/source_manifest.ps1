@@ -81,6 +81,17 @@ $FcsCaptureTestTargets = @(
         Output = "CapturePlainLegacyTest.exe"
     },
     [pscustomobject]@{
+        Source = "tests\host_preview_gpu_test.cpp"
+        Output = "HostPreviewGpuTest.exe"
+        LinkCaptureSupport = $false
+        AdditionalSources = @(
+            "host\fcs_session.cpp",
+            "host\fcs_preview_resources.cpp",
+            "host\fcs_preview_frames.cpp"
+        )
+        AdditionalLibraries = @("-lgdi32", "-lole32")
+    },
+    [pscustomobject]@{
         Source = "tests\host_preview_lifecycle_test.cpp"
         Output = "HostPreviewLifecycleTest.exe"
         LinkCaptureSupport = $false
@@ -102,6 +113,7 @@ $FcsTestRuns = @(
     [pscustomobject]@{ Output = "PlainLegacyRingProtocolTest.exe"; Arguments = @() },
     [pscustomobject]@{ Output = "GpuShareSelfTest.exe"; Arguments = @() },
     [pscustomobject]@{ Output = "HostPreviewLifecycleTest.exe"; Arguments = @() },
+    [pscustomobject]@{ Output = "HostPreviewGpuTest.exe"; Arguments = @() },
     [pscustomobject]@{ Output = "CaptureE2ETest.exe"; Arguments = @() },
     [pscustomobject]@{ Output = "CaptureE2ETest.exe"; Arguments = @("--host-nt-handle") },
     [pscustomobject]@{ Output = "CaptureE2ETest.exe"; Arguments = @("--host-legacy") },

@@ -32,14 +32,18 @@ overlay was excluded.
 
 Only one copy of FFXIV Clean Stream can run at a time.
 
+When updating to a new release, fully exit FFXIV and close FFXIV Clean Stream before replacing
+the EXE and DLL together. Restart FFXIV and your overlays before starting the updated app. The
+capture helper stays loaded in the game until FFXIV exits, so ending capture alone does not load
+the updated DLL.
+
 ## Quick start
 
 1. Extract the complete release into one folder.
 2. Start FFXIV in DirectX 11 mode.
 3. Load your overlay and wait until its UI is visible in the game (see **Overlay compatibility** above).
 4. Run `FfxivCleanStream.exe` at the same permission level as FFXIV.
-5. Leave **1280 × 720 (recommended)** and **30 FPS (recommended)** selected, then click
-   **Start / Resume**.
+5. Click **Start / Resume**. Capture automatically follows the game's frame rate and resolution.
 6. Wait for the status to say **Ready** and for the separate preview window to appear.
 7. In Discord, share the application window named **FFXIV Clean Stream**. Do not select FFXIV or
    the controls window named **FFXIV Clean Stream — Standalone Controls**.
@@ -52,7 +56,7 @@ Keep the preview window open while it is being shared. Check that the overlay re
 your normal game window but is absent from the Discord preview.
 
 When you finish streaming, click **End stream** or close the preview with its **X** button. To stream
-again, choose the resolution and frame rate you want and click **Start / Resume**. Discord may keep
+again, click **Start / Resume**. Discord may keep
 the old, closed preview selected, so choose the newly created **FFXIV Clean Stream** window before
 going live again.
 
@@ -71,10 +75,11 @@ UI languages use English. Your selection is saved per Windows user in
 点击 **开始 / 继续** 启动捕获，状态显示 **已就绪** 后，在 Discord 中共享
 **FFXIV Clean Stream** 窗口。出现错误时，可点击 **复制错误** 复制完整错误信息。
 
-## Controls, resolution, and frame rate
+## Controls, window size, and capture quality
 
-- **Start / Resume** starts capture, resumes after a pause, or creates a new preview after an end. It
-  applies the currently selected resolution and frame rate.
+- **Start / Resume** starts capture, resumes after a pause, or creates a new preview after an end.
+- **Match game size** makes the preview's client area match the game's frame dimensions in physical
+  pixels. Use it before sharing the preview window at native resolution.
 - **Pause capture** stops new GPU frame copies. Click **Start / Resume** to continue.
 - **End stream** stops capture, releases the controller's preview resources, and closes the
   shareable preview window. Closing the preview with its **X** button does the same thing.
@@ -83,24 +88,20 @@ UI languages use English. Your selection is saved per Windows user in
 - Closing the controls window exits the controller. The small capture helper stays loaded until
   FFXIV exits, even when capture is paused or the stream is ended.
 
-The resolution selector supports exactly two 16:9 preview-window sizes:
+Both the controls and preview windows can be resized and maximized. The preview starts at the
+game's frame dimensions. Its GPU capture and presentation buffers keep those native dimensions
+when you resize the window; resizing changes the display size and preserves the game's aspect
+ratio. A 2560 × 1440 game frame remains a 2560 × 1440 capture frame.
 
-| Preview size | When to use it |
-| --- | --- |
-| **1280 × 720 (recommended)** | Default. A smaller Discord window-capture source and lighter Windows composition. |
-| **1920 × 1080** | A larger Discord window-capture source with higher composition cost. |
+There are no resolution or FPS selectors. Every game presentation is eligible for capture, and the
+preview wakes when new frames arrive instead of polling at a fixed frame rate. If the GPU ring or
+preview is busy, the app skips work instead of blocking FFXIV. The delivered frame rate can still
+be limited by available GPU capacity, Windows composition, or your streaming software.
 
-The 720p setting changes the preview window and the source dimensions Discord sees when selecting
-that window. Discord still controls the encoded stream resolution and may rescale it according to
-your Discord quality settings. This selector does not shrink the native GPU capture ring inside
-FFXIV; clean frames are still copied at the game's render resolution. Lower the frame rate as well
-when the game-side copy cost is the limiting factor.
-
-| Setting | When to use it |
-| --- | --- |
-| **30 FPS (recommended)** | Best starting point for normal streaming. |
-| **60 FPS** | Smoother preview with higher GPU and memory-bandwidth use. |
-| **15 FPS (lightest)** | Use when the game is already GPU-bound or the dropped-frame count rises quickly. |
+Discord window capture sees the displayed window area. If you make the preview smaller, Discord
+may capture that smaller display even though the app retains the full-resolution GPU frame. Click
+**Match game size** to restore a native-size window before sharing. Discord separately controls the
+encoded stream resolution and frame rate; choose the corresponding quality settings there.
 
 While capture is ready, the controls show the number of clean frames, frames dropped because the
 preview was busy, and the worst measured CPU submission time. An occasional busy-frame drop is
@@ -116,9 +117,10 @@ normal: the app drops work instead of making the game wait.
 | The helper DLL is missing or could not load | Keep the EXE and DLL together. Check whether security software quarantined `FfxivCleanStreamHook64.dll`. |
 | MMOMinion changed its graphics hook | This message can also apply to other overlays. Fully exit and restart FFXIV. Wait for your overlay's UI to appear, then run FFXIV Clean Stream and start capture again. |
 | The overlay is present from the first preview frame | Restart FFXIV and repeat the startup order exactly. If it persists, that overlay may draw before capture and cannot be excluded in that configuration. |
-| The preview is black, frozen, or reports a GPU error | Click **Copy error**, then click **End stream**, select 1280 × 720 and 30 FPS, and click **Start / Resume**. If it still fails, run `GpuShareSelfTest.exe` and include the copied message in a bug report. |
+| The preview is black, frozen, or reports a GPU error | Click **Copy error**, then click **End stream** and **Start / Resume**. If it still fails, run `GpuShareSelfTest.exe` and include the copied message in a bug report. |
 | Discord stays black after restarting the stream | Stop sharing the old preview in Discord and select the newly created **FFXIV Clean Stream** window. |
-| Game performance drops | Click **End stream**, select 1280 × 720 and 15 FPS, then click **Start / Resume**. The 720p choice lightens the output window; 15 FPS also reduces game-side copy frequency. Disable other programs that inject into or capture FFXIV. |
+| Game performance drops | Check the busy-frame count, close other capture programs, and leave GPU headroom in FFXIV's graphics settings. Capture follows the game automatically and never waits for a busy preview. |
+| Discord's image is smaller or softer after resizing | Click **Match game size** and select your intended stream resolution in Discord. Resizing the preview does not reduce the native GPU frame, but window capture uses the displayed area. |
 | FFXIV Clean Stream says it is already running | Find and use the existing controls window, or close it before starting another copy. |
 | Discord has no FFXIV audio | The preview supplies video only. Select the appropriate audio source in Discord or use your normal audio-routing setup. |
 
@@ -127,8 +129,9 @@ normal: the app drops work instead of making the game wait.
 Frames stay on the GPU from capture to preview. The helper uses a three-frame sharing ring at
 FFXIV's native render resolution, does not read frames back through the CPU, and never waits for
 Discord or the preview to catch up. If a shared frame is still busy, that frame is skipped instead
-of stalling FFXIV. The selected 720p or 1080p size applies to the separate preview window; Discord
-may rescale that source for the encoded stream.
+of stalling FFXIV. The preview is notified when frames arrive and keeps native-size presentation
+buffers independently of its window size. Discord may rescale its window-capture source for the
+encoded stream.
 
 Several GPU-sharing methods are tried automatically for compatibility. No setting or manual choice
 is required.

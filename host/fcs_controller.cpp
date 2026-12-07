@@ -25,7 +25,7 @@ HostController::~HostController() {
 
 void HostController::BindPreviewWindow(HWND window) {
     previewWindow_ = window;
-    preview_.SetOutputWindow(window);
+    preview_.SetOutputWindow(PreviewSurfaceWindow(window));
 }
 
 void HostController::OnPreviewWindowDestroyed(HWND window) {
@@ -40,7 +40,7 @@ void HostController::OnPreviewWindowDestroyed(HWND window) {
     }
     if (!expected) {
         session_.RequestStop();
-        statusTicks_ = 0;
+        lastStatusUpdate_ = 0;
         SetEndedStatus();
     }
 }
@@ -49,18 +49,27 @@ bool HostController::HasPreviewWindow() const {
     return previewWindow_ && IsWindow(previewWindow_);
 }
 
-void HostController::SetStreamResolution(StreamResolution resolution) {
-    if (!IsSupportedStreamResolution(resolution)) return;
-    streamResolution_ = resolution;
-    if (HasPreviewWindow()) {
-        ResizePreviewWindowClient(previewWindow_, streamResolution_);
+void HostController::MatchGameSize() {
+    if (!HasPreviewWindow()) return;
+    StableMetadata metadata{};
+    if (session_.ReadStableMetadata(metadata)) {
+        nativeWidth_ = metadata.width;
+        nativeHeight_ = metadata.height;
+    }
+    if (nativeWidth_ && nativeHeight_) {
+        SetPreviewNativeSize(previewWindow_, nativeWidth_, nativeHeight_);
+        ResizePreviewWindowClient(previewWindow_, nativeWidth_, nativeHeight_);
     }
 }
 
-void HostController::BindControls(HWND statusLabel, HWND fpsCombo,
-                                  HWND copyErrorButton) {
+HANDLE HostController::FrameEvent() const {
+    const FcsIpcV1* ipc = session_.Data();
+    return HasPreviewWindow() && ipc && !ipc->stopRequested
+        ? session_.FrameEvent() : nullptr;
+}
+
+void HostController::BindControls(HWND statusLabel, HWND copyErrorButton) {
     statusLabel_ = statusLabel;
-    fpsCombo_ = fpsCombo;
     copyErrorButton_ = copyErrorButton;
     SetStatus(kInitialStatus);
 }
@@ -130,15 +139,6 @@ void HostController::CopyErrorToClipboard() {
                    UiText(language_, copied ? L"Copied!" : L"Copy failed"));
 }
 
-LONG HostController::SelectedFps() const {
-    LONG fps = 30;
-    const LRESULT selection =
-        SendMessageW(fpsCombo_, CB_GETCURSEL, 0, 0);
-    if (selection == 1) fps = 60;
-    if (selection == 2) fps = 15;
-    return fps;
-}
-
 void HostController::CloseSession() {
     session_.RequestStop();
     preview_.Reset();
@@ -169,9 +169,13 @@ bool HostController::EnsurePreviewWindow() {
     preview_.SetOutputWindow(nullptr);
     previewWindow_ = nullptr;
     HWND window =
-        CreatePreviewWindow(instance_, *this, streamResolution_);
+        CreatePreviewWindow(instance_, *this);
     if (!window) return false;
     BindPreviewWindow(window);
+    if (nativeWidth_ && nativeHeight_) {
+        SetPreviewNativeSize(window, nativeWidth_, nativeHeight_);
+        ResizePreviewWindowClient(window, nativeWidth_, nativeHeight_);
+    }
     return true;
 }
 
@@ -183,7 +187,6 @@ void HostController::StartCapture() {
         return;
     }
     preview_.ResetFailureCount();
-    const LONG fps = SelectedFps();
 
     FcsIpcV1* ipc = session_.Data();
     if (ipc && session_.TargetPid()) {
@@ -197,7 +200,7 @@ void HostController::StartCapture() {
                     L"then click Start / Resume.", StatusSeverity::Error);
                 return;
             }
-            session_.Resume(fps);
+            session_.Resume();
             SetStatus(L"Resuming clean capture...");
             return;
         }
@@ -214,7 +217,7 @@ void HostController::StartCapture() {
             StatusSeverity::Error);
         return;
     }
-    if (!session_.Create(target.pid, target.window, fps)) {
+    if (!session_.Create(target.pid, target.window)) {
         SetStatus(L"The private capture session could not be created.",
                   StatusSeverity::Error);
         CloseSession();
@@ -246,7 +249,7 @@ void HostController::EndCapture() {
     if (shuttingDown_) return;
     session_.RequestStop();
     ClosePreviewWindow();
-    statusTicks_ = 0;
+    lastStatusUpdate_ = 0;
     if (!shuttingDown_) SetEndedStatus();
 }
 
@@ -267,7 +270,7 @@ void HostController::UpdateStatus() {
     if (preview_.FailureCount() >= 3) {
         SetStatus(
             L"The preview could not open this GPU format after three attempts. "
-            L"Choose 30 FPS and click Start / Resume to try again.",
+            L"Click Start / Resume to try again.",
             StatusSeverity::Error);
         return;
     }
@@ -326,10 +329,19 @@ void HostController::UpdateStatus() {
 
 void HostController::Tick() {
     if (shuttingDown_ || !HasPreviewWindow()) return;
+    StableMetadata metadata{};
+    if (session_.ReadStableMetadata(metadata) &&
+        (metadata.width != nativeWidth_ || metadata.height != nativeHeight_)) {
+        nativeWidth_ = metadata.width;
+        nativeHeight_ = metadata.height;
+        SetPreviewNativeSize(previewWindow_, nativeWidth_, nativeHeight_);
+        ResizePreviewWindowClient(previewWindow_, nativeWidth_, nativeHeight_);
+    }
     preview_.ServiceHostResourceRequest(session_, StatusReporter());
     preview_.ConsumeFrames(session_, StatusReporter());
-    if (++statusTicks_ >= 30) {
-        statusTicks_ = 0;
+    const UINT64 now = GetTickCount64();
+    if (!lastStatusUpdate_ || now - lastStatusUpdate_ >= 500) {
+        lastStatusUpdate_ = now;
         UpdateStatus();
     }
 }

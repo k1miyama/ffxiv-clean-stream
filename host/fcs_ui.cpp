@@ -11,16 +11,66 @@ namespace {
 
 constexpr int IDC_START = 1001;
 constexpr int IDC_PAUSE = 1002;
-constexpr int IDC_FPS = 1003;
 constexpr int IDC_STATUS = 1004;
 constexpr int IDC_END = 1005;
-constexpr int IDC_RESOLUTION = 1006;
 constexpr int IDC_COPY_ERROR = 1007;
 constexpr int IDC_LANGUAGE = 1008;
 constexpr int IDC_INTRO = 1009;
-constexpr int IDC_FPS_LABEL = 1010;
-constexpr int IDC_RESOLUTION_LABEL = 1011;
+constexpr int IDC_AUTOMATIC_CAPTURE = 1010;
+constexpr int IDC_MATCH_GAME_SIZE = 1012;
 constexpr UINT_PTR STATUS_TIMER = 1;
+
+void MoveControl(HWND window, int id, int x, int y, int width, int height) {
+    SetWindowPos(GetDlgItem(window, id), nullptr, x, y, width, height,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+int WrappedTextHeight(HWND window, int id, int width) {
+    HWND control = GetDlgItem(window, id);
+    wchar_t text[1024]{};
+    GetWindowTextW(control, text, _countof(text));
+    HDC dc = GetDC(control);
+    if (!dc) return 72;
+    HFONT font = reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0));
+    HGDIOBJ previous = font ? SelectObject(dc, font) : nullptr;
+    RECT bounds{0, 0, width, 0};
+    DrawTextW(dc, text, -1, &bounds, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    if (previous) SelectObject(dc, previous);
+    ReleaseDC(control, dc);
+    return bounds.bottom - bounds.top;
+}
+
+void LayoutControls(HWND window) {
+    RECT client{};
+    GetClientRect(window, &client);
+    constexpr int margin = 18;
+    constexpr int gap = 12;
+    const int width = client.right > 2 * margin ? client.right - 2 * margin : 1;
+    const int introHeight = WrappedTextHeight(window, IDC_INTRO, width);
+    MoveControl(window, IDC_INTRO, margin, 58, width, introHeight);
+    int y = 58 + introHeight + 16;
+    const int columns = width >= 420 ? 3 : 2;
+    const int buttonWidth = (width - (columns - 1) * gap) / columns;
+    const int primaryButtons[] = {IDC_START, IDC_PAUSE, IDC_END};
+    for (int index = 0; index < 3; ++index) {
+        MoveControl(window, primaryButtons[index],
+                    margin + (index % columns) * (buttonWidth + gap),
+                    y + (index / columns) * 46, buttonWidth, 34);
+    }
+    y += ((3 + columns - 1) / columns) * 46;
+    const int utilityWidth = (width - gap) / 2;
+    MoveControl(window, IDC_COPY_ERROR, margin, y, utilityWidth, 34);
+    MoveControl(window, IDC_MATCH_GAME_SIZE, margin + utilityWidth + gap, y,
+                utilityWidth, 34);
+    y += 46 + 8;
+    const int automaticHeight = WrappedTextHeight(window, IDC_AUTOMATIC_CAPTURE, width);
+    MoveControl(window, IDC_AUTOMATIC_CAPTURE, margin, y, width, automaticHeight);
+    y += automaticHeight + 18;
+    const int statusHeight = client.bottom - y - margin;
+    MoveControl(window, IDC_STATUS, margin, y, width,
+                statusHeight > 1 ? statusHeight : 1);
+    InvalidateRect(window, nullptr, TRUE);
+}
 
 void ApplyLanguage(HWND window, HostController& controller) {
     const UiLanguage language = controller.Language();
@@ -28,24 +78,15 @@ void ApplyLanguage(HWND window, HostController& controller) {
     const struct { int id; const wchar_t* text; } labels[] = {
         {IDC_INTRO, kIntroText}, {IDC_START, L"Start / Resume"},
         {IDC_PAUSE, L"Pause capture"}, {IDC_END, L"End stream"},
-        {IDC_FPS_LABEL, L"Frame rate:"},
-        {IDC_RESOLUTION_LABEL, L"Resolution:"},
+        {IDC_MATCH_GAME_SIZE, L"Match game size"},
+        {IDC_AUTOMATIC_CAPTURE, kAutomaticCaptureText},
     };
     for (const auto& label : labels) {
         SetDlgItemTextW(window, label.id, UiText(language, label.text));
     }
-    HWND fps = GetDlgItem(window, IDC_FPS);
-    const LRESULT selection = SendMessageW(fps, CB_GETCURSEL, 0, 0);
-    SendMessageW(fps, CB_RESETCONTENT, 0, 0);
-    const wchar_t* options[] = {
-        L"30 FPS (recommended)", L"60 FPS", L"15 FPS (lightest)"};
-    for (const wchar_t* option : options) {
-        SendMessageW(fps, CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(UiText(language, option)));
-    }
-    SendMessageW(fps, CB_SETCURSEL, selection == CB_ERR ? 0 : selection, 0);
     SendDlgItemMessageW(window, IDC_LANGUAGE, CB_SETCURSEL,
                         language == UiLanguage::SimplifiedChinese ? 1 : 0, 0);
+    LayoutControls(window);
 }
 
 HostController* ControllerForWindow(HWND window) {
@@ -118,46 +159,29 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
             reinterpret_cast<HMENU>(IDC_COPY_ERROR), instance, nullptr);
         SendMessageW(copyError, WM_SETFONT,
                      reinterpret_cast<WPARAM>(font), TRUE);
-        HWND fpsLabel = CreateWindowExW(
-            0, L"STATIC", L"Frame rate:", WS_CHILD | WS_VISIBLE, 18, 196,
-            98, 24, window, reinterpret_cast<HMENU>(IDC_FPS_LABEL), instance, nullptr);
-        SendMessageW(fpsLabel, WM_SETFONT, reinterpret_cast<WPARAM>(font),
-                     TRUE);
-        HWND fpsCombo = CreateWindowExW(
-            0, L"COMBOBOX", L"",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST, 120, 192, 214, 120,
-            window, reinterpret_cast<HMENU>(IDC_FPS), instance, nullptr);
-        SendMessageW(fpsCombo, WM_SETFONT,
-                     reinterpret_cast<WPARAM>(font), TRUE);
-        HWND resolutionLabel = CreateWindowExW(
-            0, L"STATIC", L"Resolution:", WS_CHILD | WS_VISIBLE, 356, 196,
-            96, 24, window, reinterpret_cast<HMENU>(IDC_RESOLUTION_LABEL), instance, nullptr);
-        SendMessageW(resolutionLabel, WM_SETFONT,
-                     reinterpret_cast<WPARAM>(font), TRUE);
-        HWND resolutionCombo = CreateWindowExW(
-            0, L"COMBOBOX", L"",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST, 456, 192, 206, 100,
-            window, reinterpret_cast<HMENU>(IDC_RESOLUTION), instance,
-            nullptr);
-        SendMessageW(resolutionCombo, WM_SETFONT,
-                     reinterpret_cast<WPARAM>(font), TRUE);
-        SendMessageW(resolutionCombo, CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(L"1280 × 720 (16:9)"));
-        SendMessageW(resolutionCombo, CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(L"1920 × 1080 (16:9)"));
-        SendMessageW(resolutionCombo, CB_SETCURSEL, 0, 0);
+        HWND matchGameSize = CreateWindowExW(
+            0, L"BUTTON", L"Match game size", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            18, 184, 198, 34, window,
+            reinterpret_cast<HMENU>(IDC_MATCH_GAME_SIZE), instance, nullptr);
+        SendMessageW(matchGameSize, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        HWND automaticCapture = CreateWindowExW(
+            0, L"STATIC", kAutomaticCaptureText, WS_CHILD | WS_VISIBLE,
+            18, 196, 644, 48, window,
+            reinterpret_cast<HMENU>(IDC_AUTOMATIC_CAPTURE), instance, nullptr);
+        SendMessageW(automaticCapture, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         HWND statusLabel = CreateWindowExW(
-            0, L"STATIC",
+            0, L"EDIT",
             kInitialStatus,
-            WS_CHILD | WS_VISIBLE, 18, 238, 644, 234, window,
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY,
+            18, 258, 644, 214, window,
             reinterpret_cast<HMENU>(IDC_STATUS), instance, nullptr);
         SendMessageW(statusLabel, WM_SETFONT,
                      reinterpret_cast<WPARAM>(font), TRUE);
         if (controller) {
-            controller->BindControls(statusLabel, fpsCombo, copyError);
+            controller->BindControls(statusLabel, copyError);
             ApplyLanguage(window, *controller);
         }
-        SetTimer(window, STATUS_TIMER, 16, nullptr);
+        SetTimer(window, STATUS_TIMER, 100, nullptr);
         return 0;
     }
     case WM_COMMAND:
@@ -182,18 +206,34 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
         if (LOWORD(wParam) == IDC_END) {
             controller->EndCapture();
         }
+        if (LOWORD(wParam) == IDC_MATCH_GAME_SIZE) {
+            controller->MatchGameSize();
+        }
         if (LOWORD(wParam) == IDC_COPY_ERROR &&
             HIWORD(wParam) == BN_CLICKED) {
             controller->CopyErrorToClipboard();
         }
-        if (LOWORD(wParam) == IDC_RESOLUTION &&
-            HIWORD(wParam) == CBN_SELCHANGE) {
-            const LRESULT selection = SendMessageW(
-                reinterpret_cast<HWND>(lParam), CB_GETCURSEL, 0, 0);
-            controller->SetStreamResolution(
-                selection == 1 ? StreamResolution::FullHd1080
-                               : StreamResolution::Hd720);
-        }
+        return 0;
+    case WM_SIZE:
+        if (wParam != SIZE_MINIMIZED) LayoutControls(window);
+        return 0;
+    case WM_GETMINMAXINFO: {
+        auto* limits = reinterpret_cast<MINMAXINFO*>(lParam);
+        RECT minimum{0, 0, 480, 480};
+        AdjustWindowRectEx(&minimum,
+            static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
+            static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)));
+        limits->ptMinTrackSize.x = minimum.right - minimum.left;
+        limits->ptMinTrackSize.y = minimum.bottom - minimum.top;
+        return 0;
+    }
+    case WM_ENTERSIZEMOVE:
+        // Interactive resizing runs a nested Windows message loop, outside
+        // the frame-event wait in WinMain. Keep the preview moving there too.
+        SetTimer(window, STATUS_TIMER, 1, nullptr);
+        return 0;
+    case WM_EXITSIZEMOVE:
+        SetTimer(window, STATUS_TIMER, 100, nullptr);
         return 0;
     case WM_TIMER:
         if (controller && wParam == STATUS_TIMER) controller->Tick();
@@ -226,12 +266,11 @@ bool CreateHostWindows(HINSTANCE instance, int showCommand,
     controlClass.lpszClassName = L"FcsControlWindow";
     RegisterClassExW(&controlClass);
 
-    HWND previewWindow = CreatePreviewWindow(
-        instance, controller, kDefaultStreamResolution);
+    HWND previewWindow = CreatePreviewWindow(instance, controller);
     controller.BindPreviewWindow(previewWindow);
     constexpr DWORD controlStyle =
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT bounds{0, 0, 680, 490};
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+    RECT bounds{0, 0, 680, 540};
     AdjustWindowRectEx(&bounds, controlStyle, FALSE, 0);
     HWND controlWindow = CreateWindowExW(
         0, L"FcsControlWindow",

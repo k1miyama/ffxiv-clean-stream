@@ -8,7 +8,6 @@
 #include "fcs_preview.hpp"
 #include "fcs_session.hpp"
 #include "fcs_status.hpp"
-#include "fcs_stream_resolution.hpp"
 
 namespace fcs::host {
 
@@ -24,8 +23,7 @@ public:
     HostController& operator=(const HostController&) = delete;
 
     void BindPreviewWindow(HWND window);
-    void BindControls(HWND statusLabel, HWND fpsCombo,
-                      HWND copyErrorButton);
+    void BindControls(HWND statusLabel, HWND copyErrorButton);
     void OnPreviewWindowDestroyed(HWND window);
 
     void StartCapture();
@@ -35,14 +33,17 @@ public:
     void SetLanguage(UiLanguage language);
     UiLanguage Language() const { return language_; }
     void Tick();
+    void MatchGameSize();
+    HANDLE FrameEvent() const;
+    bool HasPendingGpuWork() const {
+        const FcsIpcV1* ipc = session_.Data();
+        return HasPreviewWindow() && ipc && !ipc->stopRequested &&
+            ipc->state == FCS_STATE_STREAMING && preview_.HasPendingGpuWork();
+    }
     void Shutdown();
 
     HWND PreviewWindow() const { return previewWindow_; }
     bool HasPreviewWindow() const;
-    void SetStreamResolution(StreamResolution resolution);
-    StreamResolution SelectedStreamResolution() const {
-        return streamResolution_;
-    }
     bool HasPreviewDevice() const { return preview_.HasDevice(); }
 
 private:
@@ -58,7 +59,6 @@ private:
     bool EnsurePreviewWindow();
     void SetEndedStatus();
     void UpdateStatus();
-    LONG SelectedFps() const;
 
     HINSTANCE instance_ = nullptr;
     ClipboardWriter clipboardWriter_ = nullptr;
@@ -66,15 +66,15 @@ private:
     PreviewRenderer preview_;
     HWND previewWindow_ = nullptr;
     HWND statusLabel_ = nullptr;
-    HWND fpsCombo_ = nullptr;
     HWND copyErrorButton_ = nullptr;
     wchar_t copyableError_[2048]{};
     wchar_t statusEnglish_[2048]{};
     wchar_t statusChinese_[2048]{};
     StatusSeverity statusSeverity_ = StatusSeverity::Info;
     UiLanguage language_ = UiLanguage::English;
-    StreamResolution streamResolution_ = kDefaultStreamResolution;
-    UINT statusTicks_ = 0;
+    UINT64 lastStatusUpdate_ = 0;
+    UINT nativeWidth_ = 0;
+    UINT nativeHeight_ = 0;
     HWND previewDestructionInProgress_ = nullptr;
     bool shuttingDown_ = false;
 };

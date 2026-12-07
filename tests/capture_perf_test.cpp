@@ -11,6 +11,7 @@ namespace {
 constexpr DWORD kBaselineMilliseconds = 3000;
 constexpr DWORD kCaptureMilliseconds = 3000;
 constexpr DWORD kWarmupMilliseconds = 500;
+constexpr DWORD kLegacyFpsMilliseconds = 1000;
 
 struct FrameDrainer {
     ID3D11Device* device = nullptr;
@@ -156,7 +157,7 @@ int main() {
             wprintf(L"FAIL: could not create production IPC objects\n");
             break;
         }
-        InterlockedExchange(&captureIpc->captureFps, 30);
+        InterlockedExchange(&captureIpc->captureFps, 0);
 
         wchar_t hookPath[MAX_PATH]{};
         if (!BuildSiblingPath(hookPath, MAX_PATH, L"FfxivCleanStreamHook64.dll") ||
@@ -192,6 +193,7 @@ int main() {
         const LONG64 copiesBefore = captureIpc->copiesSubmitted;
         const LONG64 busyBefore = captureIpc->busyDropped;
         const LONG64 skippedBefore = captureIpc->rateSkipped;
+        const LONG64 presentsBefore = captureIpc->presentCount;
         InterlockedExchange64(&captureIpc->hookCpuTicksMax, 0);
 
         LONG64 capturedFrames = 0;
@@ -203,6 +205,7 @@ int main() {
         const LONG64 copies = captureIpc->copiesSubmitted - copiesBefore;
         const LONG64 busyDrops = captureIpc->busyDropped - busyBefore;
         const LONG64 rateSkips = captureIpc->rateSkipped - skippedBefore;
+        const LONG64 presents = captureIpc->presentCount - presentsBefore;
         const double baselineFps = static_cast<double>(baselineFrames) / baselineSeconds;
         const double capturedFps = static_cast<double>(capturedFrames) / capturedSeconds;
         const double deltaFps = capturedFps - baselineFps;
@@ -214,25 +217,52 @@ int main() {
             : -1.0;
 
         wprintf(L"Method: one hidden 96x64 D3D11 target with downstream mock overlay; "
-                L"3.0 s baseline, then current production DLL at 30 FPS for 3.0 s.\n");
+                L"3.0 s baseline, then game-paced production capture for 3.0 s.\n");
         wprintf(L"Baseline: %lld frames / %.3f s = %.2f FPS\n",
                 baselineFrames, baselineSeconds, baselineFps);
         wprintf(L"Capture:  %lld frames / %.3f s = %.2f FPS\n",
                 capturedFrames, capturedSeconds, capturedFps);
         wprintf(L"Delta:    %+.2f FPS (%+.2f%%)\n", deltaFps, deltaPercent);
-        wprintf(L"Capture health: submitted=%lld drained=%llu busy-dropped=%lld "
+        wprintf(L"Capture health: presents=%lld submitted=%lld drained=%llu busy-dropped=%lld "
                 L"rate-skipped=%lld; hook max CPU submit=%.2f us\n",
-                copies, static_cast<unsigned long long>(drainedFrames), busyDrops,
+                presents, copies, static_cast<unsigned long long>(drainedFrames), busyDrops,
                 rateSkips, hookMaxMicroseconds);
         wprintf(L"Overlay health: baseline+capture overlay runs=%lld\n",
                 testIpc->overlayRuns);
 
-        // The hidden legacy swap chain is compositor-throttled on some GPUs.
-        // A 30-FPS request can therefore land on every third ~60-Hz Present;
-        // health is established by sustained publication and a fully drained,
-        // non-stalling ring rather than by requiring exactly 90 copies.
+        // A stale controller may still write the old FPS field. Even a 15-FPS
+        // value must not change capture pacing. Count attempted copies against
+        // Presents instead of asserting a hardware-dependent frame rate.
+        InterlockedExchange(&captureIpc->captureFps, 15);
+        const LONG64 legacyPresentsBefore = captureIpc->presentCount;
+        const LONG64 legacyCopiesBefore = captureIpc->copiesSubmitted;
+        const LONG64 legacyBusyBefore = captureIpc->busyDropped;
+        const LONG64 legacySkippedBefore = captureIpc->rateSkipped;
+        LONG64 legacyGameFrames = 0;
+        UINT64 legacyDrainedFrames = 0;
+        MeasureCapturedFrames(testIpc, captureIpc, captureFrameEvent, drainer,
+                              kLegacyFpsMilliseconds, legacyGameFrames,
+                              legacyDrainedFrames);
+        const LONG64 legacyPresents = captureIpc->presentCount - legacyPresentsBefore;
+        const LONG64 legacyCopies = captureIpc->copiesSubmitted - legacyCopiesBefore;
+        const LONG64 legacyBusy = captureIpc->busyDropped - legacyBusyBefore;
+        const LONG64 legacySkipped = captureIpc->rateSkipped - legacySkippedBefore;
+        const LONG64 legacyAttempts = legacyCopies + legacyBusy;
+        wprintf(L"Ignored legacy FPS=15: presents=%lld submitted=%lld busy-dropped=%lld "
+                L"rate-skipped=%lld drained=%llu\n", legacyPresents, legacyCopies,
+                legacyBusy, legacySkipped,
+                static_cast<unsigned long long>(legacyDrainedFrames));
+
+        // Snapshot reads can straddle one game Present. Two frames of tolerance
+        // cover both measurement boundaries without hiding a recurring rate cap.
+        const LONG64 attempts = copies + busyDrops;
         passed = baselineFrames > 0 && capturedFrames > 0 && copies >= 40 &&
                  drainedFrames + 2 >= static_cast<UINT64>(copies) && busyDrops == 0 &&
+                 rateSkips == 0 && attempts + 2 >= presents && presents + 2 >= attempts &&
+                 legacyGameFrames > 0 && legacyCopies > 0 && legacySkipped == 0 &&
+                 legacyAttempts + 2 >= legacyPresents &&
+                 legacyPresents + 2 >= legacyAttempts &&
+                 legacyDrainedFrames + 2 >= static_cast<UINT64>(legacyCopies) &&
                  testIpc->overlayRuns >= baselineFrames + capturedFrames;
         wprintf(passed
             ? L"PASS: bounded capture throughput test completed with a healthy drained ring\n"

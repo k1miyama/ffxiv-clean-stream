@@ -1,4 +1,5 @@
 #include "capture_e2e_support_internal.hpp"
+#include "capture_scene_pattern.hpp"
 
 #include <stdio.h>
 #include <wchar.h>
@@ -365,10 +366,25 @@ bool VerifyCapturedPixels(FcsIpcV1* ipc, const StableMetadata& metadata,
         const bool overlayExcluded = overlayLocation[0] < 16 && overlayLocation[1] < 16 &&
                                      overlayLocation[2] > 239;
         redPixelCount = 0;
+        uint32_t changedPixels = 0;
         for (UINT y = 0; y < metadata.height; ++y) {
             for (UINT x = 0; x < metadata.width; ++x) {
                 const uint8_t* pixel = pixelAt(x, y);
                 if (pixel[0] > 239 && pixel[1] < 16 && pixel[2] < 16) ++redPixelCount;
+                const uint32_t expected = FcsTestCleanPixel(
+                    x, y, metadata.width, metadata.height);
+                const uint32_t actual = static_cast<uint32_t>(pixel[0]) |
+                    (static_cast<uint32_t>(pixel[1]) << 8) |
+                    (static_cast<uint32_t>(pixel[2]) << 16) |
+                    (static_cast<uint32_t>(pixel[3]) << 24);
+                if (actual != expected) {
+                    if (!changedPixels) {
+                        wprintf(L"FAIL: %ls native pixel (%u,%u): "
+                                L"expected=0x%08x actual=0x%08x\n",
+                                phase, x, y, expected, actual);
+                    }
+                    ++changedPixels;
+                }
             }
         }
         wprintf(L"%ls samples: scene=(%u,%u,%u) HUD=(%u,%u,%u) overlay-site=(%u,%u,%u)\n",
@@ -377,9 +393,13 @@ bool VerifyCapturedPixels(FcsIpcV1* ipc, const StableMetadata& metadata,
                 nativeHud[0], nativeHud[1], nativeHud[2],
                 overlayLocation[0], overlayLocation[1], overlayLocation[2]);
         context->Unmap(staging, 0);
-        verified = blueScene && greenHud && overlayExcluded && redPixelCount == 0;
+        verified = blueScene && greenHud && overlayExcluded && redPixelCount == 0 &&
+                   changedPixels == 0;
         if (!verified) wprintf(L"FAIL: clean-frame color assertions failed (red pixels=%u)\n",
                                redPixelCount);
+        else wprintf(L"%ls: every native RGBA pixel matches, including dark "
+                     L"shadows and one-pixel detail (%ux%u)\n",
+                     phase, metadata.width, metadata.height);
     } while (false);
 
     ReleaseCom(staging);

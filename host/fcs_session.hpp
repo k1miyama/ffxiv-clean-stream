@@ -40,9 +40,9 @@ public:
     CaptureSession(const CaptureSession&) = delete;
     CaptureSession& operator=(const CaptureSession&) = delete;
 
-    bool Create(DWORD pid, HWND target, LONG fps);
+    bool Create(DWORD pid, HWND target);
     void RequestStop();
-    void Resume(LONG fps);
+    void Resume();
     bool Pause();
     void Close();
 
@@ -55,6 +55,7 @@ public:
     FcsIpcV1* Data() const { return ipc_; }
     DWORD TargetPid() const { return targetPid_; }
     HWND TargetWindow() const { return targetWindow_; }
+    HANDLE FrameEvent() const { return frameEvent_; }
 
 private:
     void BeginHostResponseWrite();

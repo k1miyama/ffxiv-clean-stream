@@ -88,6 +88,8 @@ struct alignas(64) FcsIpcV1 {
     uint32_t controllerPid;
     volatile LONG state;
     volatile LONG command;
+    // Reserved at the old FPS-control offset. Capture now follows every game
+    // Present; its value is ignored so no controller-side FPS cap is applied.
     volatile LONG captureFps;
     volatile LONG lastError;
     volatile LONG stopRequested;
@@ -145,6 +147,8 @@ struct alignas(64) FcsIpcV1 {
     volatile LONG64 bootstrapPresentCount;
     volatile LONG64 targetRejectedPresentCount;
     volatile LONG64 copiesSubmitted;
+    // Reserved diagnostic offset. Automatic game-paced capture never skips a
+    // frame because of an FPS limit, so this remains zero.
     volatile LONG64 rateSkipped;
     volatile LONG64 busyDropped;
     volatile LONG64 rewrapCount;

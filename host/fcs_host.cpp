@@ -38,9 +38,28 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCommand) {
     }
 
     MSG message{};
-    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+    bool running = true;
+    while (running) {
+        // Wake on the producer's frame event instead of a 16 ms polling timer.
+        // All GPU and window operations remain on this UI thread.
+        HANDLE frameEvent = controller.FrameEvent();
+        const DWORD count = frameEvent ? 1 : 0;
+        const DWORD timeout = controller.HasPendingGpuWork() ? 1 : INFINITE;
+        const DWORD ready = MsgWaitForMultipleObjectsEx(
+            count, count ? &frameEvent : nullptr, timeout,
+            QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (ready == WAIT_FAILED) break;
+        if ((count && ready == WAIT_OBJECT_0) || ready == WAIT_TIMEOUT) {
+            controller.Tick();
+        }
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_QUIT) {
+                running = false;
+                break;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
     }
     const int exitCode = static_cast<int>(message.wParam);
     CloseHandle(singleton);

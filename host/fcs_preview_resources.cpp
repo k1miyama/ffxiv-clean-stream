@@ -4,6 +4,7 @@
 #include <d3d11.h>
 #include <d3d11_1.h>
 #include <dxgi1_2.h>
+#include <dxgi1_5.h>
 #include <stdint.h>
 #include <wchar.h>
 
@@ -49,6 +50,68 @@ IDXGIAdapter1* FindAdapter(uint64_t packedLuid) {
     return result;
 }
 
+HRESULT CreatePreviewDevice(
+    IDXGIAdapter1* adapter, HWND window, UINT width, UINT height,
+    DXGI_FORMAT format, IDXGISwapChain** swap, ID3D11Device** device,
+    ID3D11DeviceContext** context, UINT& presentFlags) {
+    IDXGIFactory5* factory = nullptr;
+    BOOL tearing = FALSE;
+    if (SUCCEEDED(adapter->GetParent(__uuidof(IDXGIFactory5),
+            reinterpret_cast<void**>(&factory)))) {
+        if (FAILED(factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+                &tearing, sizeof(tearing)))) tearing = FALSE;
+        ReleaseCom(factory);
+    }
+    DXGI_SWAP_CHAIN_DESC desc{};
+    desc.BufferDesc.Width = width;
+    desc.BufferDesc.Height = height;
+    desc.BufferDesc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.OutputWindow = window;
+    desc.Windowed = TRUE;
+    desc.SwapEffect = tearing ? DXGI_SWAP_EFFECT_FLIP_DISCARD
+                              : DXGI_SWAP_EFFECT_DISCARD;
+    desc.Flags = tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    D3D_FEATURE_LEVEL level{};
+    HRESULT hr = D3D11CreateDeviceAndSwapChain(
+        adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+        &desc, swap, device, &level, context);
+    if (FAILED(hr) && tearing) {
+        // Some source formats/drivers support sharing but not flip presentation.
+        ReleaseCom(*context);
+        ReleaseCom(*device);
+        ReleaseCom(*swap);
+        desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        desc.Flags = 0;
+        hr = D3D11CreateDeviceAndSwapChain(
+            adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+            &desc, swap, device, &level, context);
+    }
+    presentFlags = DXGI_PRESENT_DO_NOT_WAIT |
+        ((desc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING)
+            ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    if (SUCCEEDED(hr)) {
+        IDXGIFactory* windowFactory = nullptr;
+        if (SUCCEEDED((*swap)->GetParent(__uuidof(IDXGIFactory),
+                reinterpret_cast<void**>(&windowFactory)))) {
+            windowFactory->MakeWindowAssociation(GetAncestor(window, GA_ROOT),
+                DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
+            ReleaseCom(windowFactory);
+        }
+        IDXGIDevice1* dxgiDevice = nullptr;
+        if (SUCCEEDED((*device)->QueryInterface(__uuidof(IDXGIDevice1),
+                reinterpret_cast<void**>(&dxgiDevice)))) {
+            dxgiDevice->SetMaximumFrameLatency(1);
+            ReleaseCom(dxgiDevice);
+        }
+    }
+    return hr;
+}
+
 } // namespace
 
 PreviewRenderer::~PreviewRenderer() {
@@ -80,6 +143,8 @@ void PreviewRenderer::Reset() {
     ownedHostRequestId_ = 0;
     ownedHostSharingMode_ = FCS_SHARING_NONE;
     lastPlainPreviewSequence_ = 0;
+    presentPending_ = false;
+    presentFlags_ = DXGI_PRESENT_DO_NOT_WAIT;
 }
 
 bool PreviewRenderer::SetupFailed(CaptureSession& session,
@@ -123,23 +188,10 @@ bool PreviewRenderer::CreateHostOwnedViewer(
         failureStage = FCS_RESOURCE_STAGE_FIND_ADAPTER;
     }
 
-    DXGI_SWAP_CHAIN_DESC swapDesc{};
-    swapDesc.BufferDesc.Width = metadata.width;
-    swapDesc.BufferDesc.Height = metadata.height;
-    swapDesc.BufferDesc.Format = previewFormat;
-    swapDesc.SampleDesc.Count = 1;
-    swapDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    swapDesc.BufferCount = 2;
-    swapDesc.OutputWindow = outputWindow_;
-    swapDesc.Windowed = TRUE;
-    swapDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-
-    D3D_FEATURE_LEVEL level{};
     if (SUCCEEDED(hr)) {
-        hr = D3D11CreateDeviceAndSwapChain(
-            adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-            &swapDesc, &previewSwap_, &device_, &level, &context_);
+        hr = CreatePreviewDevice(adapter, outputWindow_, metadata.width,
+            metadata.height, previewFormat, &previewSwap_, &device_, &context_,
+            presentFlags_);
         if (FAILED(hr)) failureStage = FCS_RESOURCE_STAGE_CREATE_DEVICE;
     }
     ReleaseCom(adapter);
@@ -293,22 +345,9 @@ bool PreviewRenderer::CreateViewerForMetadata(
             L"The preview could not find the same GPU used by FFXIV.");
     }
 
-    DXGI_SWAP_CHAIN_DESC desc{};
-    desc.BufferDesc.Width = metadata.width;
-    desc.BufferDesc.Height = metadata.height;
-    desc.BufferDesc.Format = previewFormat;
-    desc.SampleDesc.Count = 1;
-    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = 2;
-    desc.OutputWindow = outputWindow_;
-    desc.Windowed = TRUE;
-    desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-
-    D3D_FEATURE_LEVEL level{};
-    HRESULT hr = D3D11CreateDeviceAndSwapChain(
-        adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-        &desc, &previewSwap_, &device_, &level, &context_);
+    HRESULT hr = CreatePreviewDevice(adapter, outputWindow_, metadata.width,
+        metadata.height, previewFormat, &previewSwap_, &device_, &context_,
+        presentFlags_);
     adapter->Release();
     if (FAILED(hr)) {
         return SetupFailed(
@@ -389,7 +428,7 @@ bool PreviewRenderer::CreateViewerForMetadata(
     openGeneration_ = metadata.generation;
     openResourceRequestId_ = metadata.resourceRequestId;
     openSharingMode_ = metadata.sharingMode;
-    ShowWindow(outputWindow_, SW_SHOWNORMAL);
+    ShowWindow(GetAncestor(outputWindow_, GA_ROOT), SW_SHOWNA);
     return true;
 }
 
@@ -415,7 +454,7 @@ bool PreviewRenderer::EnsureViewer(CaptureSession& session,
         openResourceRequestId_ = metadata.resourceRequestId;
         openSharingMode_ = metadata.sharingMode;
         viewerFailureCount_ = 0;
-        ShowWindow(outputWindow_, SW_SHOWNORMAL);
+        ShowWindow(GetAncestor(outputWindow_, GA_ROOT), SW_SHOWNA);
         return true;
     }
     if (hostOwnedMode) {

@@ -11,7 +11,6 @@
 
 #include "../host/fcs_controller.hpp"
 #include "../host/fcs_preview_window.hpp"
-#include "../host/fcs_stream_resolution.hpp"
 #include "../host/fcs_target.hpp"
 #include "../host/fcs_ui.hpp"
 
@@ -178,10 +177,6 @@ HWND FindChildByText(HWND parent, const wchar_t* className,
     return nullptr;
 }
 
-HWND FindResolutionCombo(HWND parent) {
-    return GetDlgItem(parent, 1006);
-}
-
 bool ExpectText(HWND window, const wchar_t* expected) {
     wchar_t text[2048]{};
     return window && GetWindowTextW(window, text, _countof(text)) &&
@@ -189,8 +184,20 @@ bool ExpectText(HWND window, const wchar_t* expected) {
 }
 
 bool VerifyTextFits(HWND control) {
+    RECT controlClient{};
+    if (!GetClientRect(control, &controlClient)) return false;
     for (HWND child = GetWindow(control, GW_CHILD); child;
          child = GetWindow(child, GW_HWNDNEXT)) {
+        RECT bounds{};
+        if (!GetWindowRect(child, &bounds)) return false;
+        MapWindowPoints(HWND_DESKTOP, control,
+                        reinterpret_cast<POINT*>(&bounds), 2);
+        if (bounds.left < 0 || bounds.top < 0 ||
+            bounds.right > controlClient.right ||
+            bounds.bottom > controlClient.bottom) {
+            wprintf(L"FAIL: UI child %d is outside the control window\n", GetDlgCtrlID(child));
+            return false;
+        }
         wchar_t className[32]{}, text[2048]{};
         GetClassNameW(child, className, _countof(className));
         const bool button = _wcsicmp(className, L"Button") == 0;
@@ -230,6 +237,23 @@ bool VerifyTextFits(HWND control) {
             return false;
         }
     }
+    const HWND status = GetDlgItem(control, 1004);
+    RECT statusBounds{}, informationBounds{};
+    if (!status || !GetWindowRect(status, &statusBounds) ||
+        !GetWindowRect(GetDlgItem(control, 1010), &informationBounds)) return false;
+    MapWindowPoints(HWND_DESKTOP, control, reinterpret_cast<POINT*>(&statusBounds), 2);
+    MapWindowPoints(HWND_DESKTOP, control, reinterpret_cast<POINT*>(&informationBounds), 2);
+    if (statusBounds.bottom - statusBounds.top < 48 ||
+        statusBounds.top < informationBounds.bottom + 8 ||
+        statusBounds.bottom > controlClient.bottom - 8 ||
+        !(GetWindowLongPtrW(status, GWL_STYLE) & ES_MULTILINE) ||
+        !(GetWindowLongPtrW(status, GWL_STYLE) & ES_READONLY)) {
+        wprintf(L"FAIL: status area is not usable (%ldx%ld at y=%ld, client=%ldx%ld)\n",
+                statusBounds.right - statusBounds.left,
+                statusBounds.bottom - statusBounds.top, statusBounds.top,
+                controlClient.right, controlClient.bottom);
+        return false;
+    }
     return true;
 }
 
@@ -248,10 +272,9 @@ bool SwitchLanguage(HWND control, fcs::host::HostController& controller,
                      fcs::host::UiLanguage language) {
     using namespace fcs::host;
     HWND combo = GetDlgItem(control, 1008);
-    HWND fps = GetDlgItem(control, 1003);
-    const LRESULT fpsSelection = SendMessageW(fps, CB_GETCURSEL, 0, 0);
-    const auto resolution = controller.SelectedStreamResolution();
     const HWND preview = controller.PreviewWindow();
+    RECT before{}, after{};
+    if (preview) GetClientRect(preview, &before);
     const LONG finds = g_findTargetCalls, injections = g_injectCalls;
     const int index = language == UiLanguage::SimplifiedChinese ? 1 : 0;
     if (!combo || SendMessageW(combo, CB_GETCOUNT, 0, 0) != 2 ||
@@ -261,18 +284,17 @@ bool SwitchLanguage(HWND control, fcs::host::HostController& controller,
         !ExpectText(GetDlgItem(control, 1001), UiText(language, L"Start / Resume")) ||
         !ExpectText(GetDlgItem(control, 1002), UiText(language, L"Pause capture")) ||
         !ExpectText(GetDlgItem(control, 1005), UiText(language, L"End stream")) ||
+        !ExpectText(GetDlgItem(control, 1012), UiText(language, L"Match game size")) ||
         !ExpectText(control, UiText(language, kControlTitle)) ||
         controller.PreviewWindow() != preview ||
-        controller.SelectedStreamResolution() != resolution ||
-        SendMessageW(fps, CB_GETCURSEL, 0, 0) != fpsSelection ||
+        GetDlgItem(control, 1003) || GetDlgItem(control, 1006) ||
         g_findTargetCalls != finds || g_injectCalls != injections ||
         !VerifyTextFits(control)) {
         wprintf(L"FAIL: live language switch changed capture/settings or UI text\n");
         return false;
     }
-    wchar_t option[128]{};
-    SendMessageW(fps, CB_GETLBTEXT, 0, reinterpret_cast<LPARAM>(option));
-    return wcscmp(option, UiText(language, L"30 FPS (recommended)")) == 0 &&
+    if (preview) GetClientRect(preview, &after);
+    return EqualRect(&before, &after) &&
            (!preview || ExpectText(preview, L"FFXIV Clean Stream"));
 }
 
@@ -364,28 +386,55 @@ bool ExpectClientSize(HWND window, uint32_t expectedWidth,
     return true;
 }
 
-bool VerifyResolutionPresets() {
-    using fcs::host::IsSupportedStreamResolution;
-    using fcs::host::StreamResolution;
-    using fcs::host::StreamResolutionDimensions;
-
-    const auto hd = StreamResolutionDimensions(StreamResolution::Hd720);
-    const auto fullHd =
-        StreamResolutionDimensions(StreamResolution::FullHd1080);
-    if (fcs::host::kDefaultStreamResolution != StreamResolution::Hd720 ||
-        !IsSupportedStreamResolution(StreamResolution::Hd720) ||
-        !IsSupportedStreamResolution(StreamResolution::FullHd1080) ||
-        IsSupportedStreamResolution(static_cast<StreamResolution>(2)) ||
-        IsSupportedStreamResolution(
-            static_cast<StreamResolution>(UINT32_MAX)) ||
-        hd.width != 1280 || hd.height != 720 ||
-        fullHd.width != 1920 || fullHd.height != 1080 ||
-        hd.width * 9u != hd.height * 16u ||
-        fullHd.width * 9u != fullHd.height * 16u) {
-        wprintf(L"FAIL: the stream-resolution preset table changed\n");
-        return false;
+void PublishNativeMetadata(FcsIpcV1* ipc, UINT width, UINT height) {
+    if (!ipc) return;
+    InterlockedIncrement64(&ipc->generation);
+    MemoryBarrier();
+    ipc->width = width;
+    ipc->height = height;
+    ipc->format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    ipc->sampleCount = 1;
+    ipc->sharingMode = FCS_SHARING_NT_NAME;
+    for (UINT slot = 0; slot < FCS_SLOT_COUNT; ++slot) {
+        // The injected state prevents viewer creation. These names only make
+        // metadata valid for the controller's sizing and Match game size path.
+        swprintf_s(ipc->sharedNames[slot], L"Local\\FcsHiddenLifecycle.%lu.%u",
+                   GetCurrentProcessId(), slot);
     }
-    return true;
+    MemoryBarrier();
+    InterlockedIncrement64(&ipc->generation);
+}
+
+bool ExpectResizable(HWND window, const wchar_t* stage) {
+    const LONG_PTR style = window ? GetWindowLongPtrW(window, GWL_STYLE) : 0;
+    if ((style & WS_THICKFRAME) && (style & WS_MAXIMIZEBOX)) return true;
+    wprintf(L"FAIL: %ls does not allow resizing and maximizing\n", stage);
+    return false;
+}
+
+bool VerifyControlLayoutSizes(HWND control, fcs::host::HostController& controller) {
+    const struct { UINT width; UINT height; } sizes[] = {
+        {480, 480}, {680, 540}, {960, 640}, {1440, 900},
+    };
+    const fcs::host::UiLanguage languages[] = {
+        fcs::host::UiLanguage::English, fcs::host::UiLanguage::SimplifiedChinese,
+    };
+    for (const auto& size : sizes) {
+        if (!fcs::host::ResizePreviewWindowClient(control, size.width, size.height) ||
+            !ExpectClientSize(control, size.width, size.height, L"control layout size")) {
+            return false;
+        }
+        for (const auto language : languages) {
+            if (!SwitchLanguage(control, controller, language) ||
+                !ExpectHidden(control, L"control layout regression")) {
+                wprintf(L"FAIL: %ux%u controls layout in language %u\n",
+                        size.width, size.height, static_cast<unsigned int>(language));
+                return false;
+            }
+        }
+    }
+    return fcs::host::ResizePreviewWindowClient(control, 680, 540) &&
+           SwitchLanguage(control, controller, fcs::host::UiLanguage::English);
 }
 
 } // namespace
@@ -412,12 +461,10 @@ bool InjectHook(DWORD pid, wchar_t*, size_t) {
 
 int main() {
     using fcs::host::HostController;
-    using fcs::host::StreamResolution;
     using fcs::host::UiLanguage;
 
     TemporaryLanguageSettings settings;
     if (!settings.Initialize() || !VerifyLocalization()) return 1;
-    if (!VerifyResolutionPresets()) return 1;
 
     // Match the production process before any HWND is created. All preview
     // windows remain hidden throughout this test.
@@ -456,12 +503,8 @@ int main() {
     HWND copyErrorButton = control
         ? FindChildByText(control, L"BUTTON", L"Copy error")
         : nullptr;
-    HWND resolutionCombo = control ? FindResolutionCombo(control) : nullptr;
-    HWND statusLabel = control
-        ? FindChildByText(
-              control, L"STATIC",
-              L"Nothing is attached. This app will not touch FFXIV until you click Start / Resume.")
-        : nullptr;
+    HWND matchGameSizeButton = control ? GetDlgItem(control, 1012) : nullptr;
+    HWND statusLabel = control ? GetDlgItem(control, 1004) : nullptr;
     HANDLE captureMapping = nullptr;
     FcsIpcV1* captureIpc = nullptr;
     bool passed = true;
@@ -469,17 +512,19 @@ int main() {
     if (!ExpectHidden(control, L"control window") ||
         !ExpectHidden(preview, L"initial preview") ||
         !ExpectHidden(g_dummyTarget, L"dummy target") || !startButton ||
-        !endButton || !copyErrorButton || !resolutionCombo || !statusLabel ||
+        !endButton || !copyErrorButton || !matchGameSizeButton || !statusLabel ||
+        GetDlgItem(control, 1003) || GetDlgItem(control, 1006) ||
+        !(GetWindowLongPtrW(statusLabel, GWL_STYLE) & ES_READONLY) ||
+        !ExpectResizable(control, L"control window") ||
+        !ExpectResizable(preview, L"preview window") ||
         !ExpectPerMonitorV2(preview, L"initial preview")) {
         wprintf(L"FAIL: hidden UI controls were not created as expected\n");
         passed = false;
     }
     if (!controller.HasPreviewWindow() ||
         controller.PreviewWindow() != preview ||
-        !ExpectClientSize(preview, 1280, 720, L"default preset") ||
-        (copyErrorButton && IsWindowEnabled(copyErrorButton)) ||
-        (resolutionCombo &&
-         SendMessageW(resolutionCombo, CB_GETCURSEL, 0, 0) != 0)) {
+        !ExpectClientSize(preview, 1280, 720, L"initial placeholder size") ||
+        (copyErrorButton && IsWindowEnabled(copyErrorButton))) {
         passed = false;
     }
     if (copyErrorButton) {
@@ -490,28 +535,23 @@ int main() {
         passed = false;
     }
 
-    // Exercise the actual combo-box notification rather than calling the
-    // controller directly. Control IDs distinguish resolution and language.
-    if (!resolutionCombo ||
-        SendMessageW(resolutionCombo, CB_SETCURSEL, 1, 0) != 1 ||
-        !DispatchControlNotification(control, resolutionCombo,
-                                     CBN_SELCHANGE) ||
-        controller.SelectedStreamResolution() !=
-            StreamResolution::FullHd1080 ||
-        !ExpectClientSize(preview, 1920, 1080, L"1080p combo preset") ||
+    // An arbitrary, non-16:9 client size must survive language and DPI updates.
+    if (!fcs::host::ResizePreviewWindowClient(preview, 913, 577) ||
+        !ExpectClientSize(preview, 913, 577, L"arbitrary preview size") ||
         !ExpectHidden(preview, L"resized preview")) {
-        wprintf(L"FAIL: resolution combo did not dispatch the 1080p preset\n");
+        wprintf(L"FAIL: arbitrary preview resize failed\n");
+        passed = false;
+    }
+    if (!VerifyControlLayoutSizes(control, controller)) {
+        wprintf(L"FAIL: control window did not relayout after resizing\n");
         passed = false;
     }
 
-    HWND fpsCombo = GetDlgItem(control, 1003);
-    SendMessageW(fpsCombo, CB_SETCURSEL, 2, 0);
     if (!SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese) ||
         !ExpectText(statusLabel, L"尚未连接游戏。点击“开始 / 继续”后，本应用才会连接 FFXIV。") ||
         !SwitchLanguage(control, controller, UiLanguage::English)) {
         passed = false;
     }
-    SendMessageW(fpsCombo, CB_SETCURSEL, 0, 0);
 
     RECT dpiSuggested{};
     const UINT previewDpi = preview ? GetDpiForWindow(preview) : 0;
@@ -520,10 +560,10 @@ int main() {
                      MAKEWPARAM(static_cast<WORD>(previewDpi),
                                 static_cast<WORD>(previewDpi)),
                      reinterpret_cast<LPARAM>(&dpiSuggested)) != 0 ||
-        !ExpectClientSize(preview, 1920, 1080,
-                          L"same-DPI 1080p preset") ||
+        !ExpectClientSize(preview, 913, 577,
+                          L"same-DPI arbitrary preview size") ||
         !ExpectHidden(preview, L"DPI-adjusted preview")) {
-        wprintf(L"FAIL: DPI dispatch did not preserve the selected client size\n");
+        wprintf(L"FAIL: DPI dispatch did not preserve the client size\n");
         passed = false;
     }
 
@@ -544,6 +584,55 @@ int main() {
         InterlockedAnd(
             &captureIpc->command,
             ~static_cast<LONG>(FCS_COMMAND_RECREATE_RESOURCES));
+        InterlockedExchange(&captureIpc->state, FCS_STATE_INJECTED);
+    }
+
+    // Native metadata changes size the first preview and follow a game
+    // resolution change. Resizing the preview afterward must stay independent
+    // until the user chooses Match game size or the game changes resolution.
+    PublishNativeMetadata(captureIpc, 1920, 1080);
+    controller.Tick();
+    if (!ExpectClientSize(preview, 1920, 1080, L"first native game size") ||
+        !ExpectHidden(preview, L"first native preview") ||
+        controller.HasPreviewDevice()) {
+        passed = false;
+    }
+    if (!fcs::host::ResizePreviewWindowClient(preview, 913, 577)) passed = false;
+    controller.Tick();
+    if (!ExpectClientSize(preview, 913, 577, L"user resize with stable native metadata")) {
+        passed = false;
+    }
+    PublishNativeMetadata(captureIpc, 2560, 1440);
+    controller.Tick();
+    if (!ExpectClientSize(preview, 2560, 1440, L"game changes to 2560x1440") ||
+        !fcs::host::ResizePreviewWindowClient(preview, 1000, 1000) ||
+        !ExpectClientSize(preview, 1000, 1000, L"square preview resize")) {
+        passed = false;
+    }
+    const HWND surface = fcs::host::PreviewSurfaceWindow(preview);
+    RECT surfaceClient{};
+    if (!surface || !GetClientRect(surface, &surfaceClient) ||
+        surfaceClient.right > 1000 || surfaceClient.bottom > 1000 ||
+        surfaceClient.right <= 0 || surfaceClient.bottom <= 0 ||
+        surfaceClient.right * 9 - surfaceClient.bottom * 16 > 16 ||
+        surfaceClient.bottom * 16 - surfaceClient.right * 9 > 16) {
+        wprintf(L"FAIL: resized preview surface did not preserve native aspect ratio\n");
+        passed = false;
+    }
+    if (!DispatchControlNotification(control, matchGameSizeButton, BN_CLICKED) ||
+        !ExpectClientSize(preview, 2560, 1440, L"Match game size button") ||
+        !ExpectHidden(preview, L"matched native preview") ||
+        g_findTargetCalls != 1 || g_injectCalls != 1 ||
+        !ExpectCaptureControl(captureIpc, 0, false, L"native preview sizing")) {
+        wprintf(L"FAIL: native preview sizing changed capture lifecycle\n");
+        passed = false;
+    }
+    if (captureIpc) {
+        // Keep the following status tests GPU-free: they deliberately switch
+        // state to STREAMING while testing statistics rather than transport.
+        InterlockedIncrement64(&captureIpc->generation);
+        captureIpc->sharingMode = FCS_SHARING_NONE;
+        InterlockedIncrement64(&captureIpc->generation);
     }
 
     // Statistics and helper messages use the same snapshot in both languages.
@@ -556,7 +645,8 @@ int main() {
                   L"Clean frames are reaching the standalone preview.", _TRUNCATE);
         InterlockedExchange(&captureIpc->state, FCS_STATE_STREAMING);
     }
-    for (UINT tick = 0; tick < 30; ++tick) controller.Tick();
+    Sleep(510);
+    controller.Tick();
     if (!SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese) ||
         !ExpectText(statusLabel,
             L"已就绪。请在 Discord 中共享“FFXIV Clean Stream”窗口。\r\n\r\n"
@@ -596,7 +686,8 @@ int main() {
                   rawError, _TRUNCATE);
         InterlockedExchange(&captureIpc->state, FCS_STATE_ERROR);
     }
-    for (UINT tick = 0; tick < 30; ++tick) controller.Tick();
+    Sleep(510);
+    controller.Tick();
     if (statusLabel) {
         GetWindowTextW(statusLabel, displayedError,
                        static_cast<int>(sizeof(displayedError) /
@@ -704,21 +795,16 @@ int main() {
         passed = false;
     }
 
-    // Choose 720p while ended, then take the retained-session Resume path via
-    // the Start button. Discovery and injection must not run a second time.
-    if (!resolutionCombo ||
-        SendMessageW(resolutionCombo, CB_SETCURSEL, 0, 0) != 0 ||
-        !DispatchControlNotification(control, resolutionCombo,
-                                     CBN_SELCHANGE) ||
-        controller.SelectedStreamResolution() != StreamResolution::Hd720 ||
-        !DispatchControlNotification(control, startButton, BN_CLICKED)) {
-        wprintf(L"FAIL: ended-session settings or Start dispatch failed\n");
+    // Resume the retained session at the last native game size. Discovery and
+    // injection must not run a second time.
+    if (!DispatchControlNotification(control, startButton, BN_CLICKED)) {
+        wprintf(L"FAIL: retained-session Start dispatch failed\n");
         passed = false;
     }
     HWND resumedPreview = controller.PreviewWindow();
     if (!controller.HasPreviewWindow() || !resumedPreview ||
-         !ExpectClientSize(resumedPreview, 1280, 720,
-                           L"resumed 720p preset") ||
+         !ExpectClientSize(resumedPreview, 2560, 1440,
+                           L"resumed native game size") ||
          !ExpectHidden(resumedPreview, L"resumed preview") ||
          !ExpectPerMonitorV2(resumedPreview, L"resumed preview") ||
         g_findTargetCalls != 1 || g_injectCalls != 1 ||
@@ -784,7 +870,8 @@ int main() {
     }
     // Cross the controller's periodic status-update boundary. A single Tick
     // would not prove that the no-preview guard keeps the ended text stable.
-    for (UINT tick = 0; tick < 64; ++tick) controller.Tick();
+    Sleep(510);
+    controller.Tick();
     if (statusLabel) {
         GetWindowTextW(statusLabel, statusAfterTick,
                        static_cast<int>(sizeof(statusAfterTick) /
@@ -842,6 +929,6 @@ int main() {
     if (!passed) return 1;
     wprintf(L"PASS: hidden UI dispatch, English/Simplified Chinese switching, "
             L"language persistence, diagnostics, text layout, Copy error, preview X, "
-            L"retained resume, DPI, and 16:9 resolution presets\n");
+            L"retained resume, DPI, automatic native sizing, and arbitrary resizing\n");
     return 0;
 }

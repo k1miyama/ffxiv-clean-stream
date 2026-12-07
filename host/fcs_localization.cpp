@@ -12,21 +12,20 @@ struct Translation {
 constexpr Translation kTranslations[] = {
     {kControlTitle, L"FFXIV Clean Stream — 控制面板"},
     {kIntroText,
-     L"1. 启动 FFXIV，并确保 MMOMinion 界面已显示。\r\n"
-     L"2. 选择设置，然后点击“开始 / 继续”。\r\n"
+     L"1. 启动 FFXIV，并等待 MMOMinion 界面显示。\r\n"
+     L"2. 点击“开始 / 继续”开始自动捕获。\r\n"
      L"3. 在 Discord 中共享“FFXIV Clean Stream”窗口，请勿共享 FFXIV。"},
+    {kAutomaticCaptureText,
+     L"保留游戏原始分辨率，帧率自动跟随游戏。\r\n"
+     L"如需以原始大小共享窗口，请点击“匹配游戏大小”。"},
     {kInitialStatus, L"尚未连接游戏。点击“开始 / 继续”后，本应用才会连接 FFXIV。"},
     {L"Start / Resume", L"开始 / 继续"},
     {L"Pause capture", L"暂停捕获"},
     {L"End stream", L"结束直播"},
+    {L"Match game size", L"匹配游戏大小"},
     {L"Copy error", L"复制错误"},
     {L"Copied!", L"已复制！"},
     {L"Copy failed", L"复制失败"},
-    {L"Frame rate:", L"帧率："},
-    {L"Resolution:", L"分辨率："},
-    {L"30 FPS (recommended)", L"30 FPS（推荐）"},
-    {L"60 FPS", L"60 FPS"},
-    {L"15 FPS (lightest)", L"15 FPS（最低负载）"},
     {L"FFXIV Clean Stream could not reserve its controller session.",
      L"FFXIV Clean Stream 无法创建控制器会话。"},
     {L"FFXIV Clean Stream is already running.", L"FFXIV Clean Stream 已在运行。"},
@@ -50,8 +49,8 @@ constexpr Translation kTranslations[] = {
     {L"FFXIV exited. Start the new game session, then click Start / Resume.",
      L"FFXIV 已退出。请重新启动游戏，然后点击“开始 / 继续”。"},
     {L"The preview could not open this GPU format after three attempts. "
-     L"Choose 30 FPS and click Start / Resume to try again.",
-     L"预览已尝试三次，仍无法打开此 GPU 格式。请选择 30 FPS，然后点击“开始 / 继续”重试。"},
+     L"Click Start / Resume to try again.",
+     L"预览已尝试三次，仍无法打开此 GPU 格式。请点击“开始 / 继续”重试。"},
     {L"Ready. Share the window named ‘FFXIV Clean Stream’ in Discord.\r\n\r\n"
      L"Clean frames: %lld    Busy frames dropped: %lld\r\n"
      L"Worst measured copy-submit CPU time: %.1f microseconds\r\n\r\n%s",

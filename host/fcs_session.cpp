@@ -10,7 +10,7 @@ CaptureSession::~CaptureSession() {
     Close();
 }
 
-bool CaptureSession::Create(DWORD pid, HWND target, LONG fps) {
+bool CaptureSession::Create(DWORD pid, HWND target) {
     targetPid_ = pid;
     targetWindow_ = target;
     targetProcess_ = OpenProcess(SYNCHRONIZE, FALSE, pid);
@@ -35,7 +35,7 @@ bool CaptureSession::Create(DWORD pid, HWND target, LONG fps) {
     }
     ipc_->controllerPid = GetCurrentProcessId();
     ipc_->targetHwnd = reinterpret_cast<uint64_t>(target);
-    InterlockedExchange(&ipc_->captureFps, fps);
+    InterlockedExchange(&ipc_->captureFps, 0);
     InterlockedExchange(&ipc_->stopRequested, 0);
     InterlockedOr(&ipc_->command, FCS_COMMAND_RECREATE_RESOURCES);
 
@@ -52,10 +52,10 @@ void CaptureSession::RequestStop() {
     }
 }
 
-void CaptureSession::Resume(LONG fps) {
+void CaptureSession::Resume() {
     if (!ipc_) return;
     ipc_->controllerPid = GetCurrentProcessId();
-    InterlockedExchange(&ipc_->captureFps, fps);
+    InterlockedExchange(&ipc_->captureFps, 0);
     InterlockedExchange(&ipc_->stopRequested, 0);
     InterlockedOr(&ipc_->command, FCS_COMMAND_RECREATE_RESOURCES);
 }

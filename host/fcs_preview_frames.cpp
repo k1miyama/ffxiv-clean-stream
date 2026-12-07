@@ -52,6 +52,23 @@ bool PreviewRenderer::PollPlainConsumerAcks(CaptureSession& session,
     return true;
 }
 
+bool PreviewRenderer::PresentPreview(CaptureSession& session, StatusSink status) {
+    if (!presentPending_) return true;
+    const HRESULT present = previewSwap_->Present(0, presentFlags_);
+    if (present == DXGI_ERROR_WAS_STILL_DRAWING) return true;
+    if (FAILED(present)) {
+        RequestResourceRecreate(
+            session, status,
+            present == DXGI_ERROR_DEVICE_REMOVED ||
+                    present == DXGI_ERROR_DEVICE_RESET
+                ? L"The preview GPU device was reset; reconnecting."
+                : L"The clean preview could not present a frame; reconnecting.");
+        return false;
+    }
+    presentPending_ = false;
+    return true;
+}
+
 void PreviewRenderer::ConsumeFrames(CaptureSession& session,
                                     StatusSink status) {
     FcsIpcV1* ipc = session.Data();
@@ -75,6 +92,9 @@ void PreviewRenderer::ConsumeFrames(CaptureSession& session,
         ipc->resourceRequestId != openResourceRequestId_) {
         return;
     }
+    // A busy nonblocking Present must be retried even after every ring slot
+    // has been consumed, so pending GPU queries can reach the driver.
+    if (!PresentPreview(session, status)) return;
     if (plainLegacy && !PollPlainConsumerAcks(session, status)) return;
     LONG newestSlot = -1;
     LONG64 newestSequence = 0;
@@ -167,15 +187,8 @@ void PreviewRenderer::ConsumeFrames(CaptureSession& session,
             return;
         }
     }
-    const HRESULT present = previewSwap_->Present(0, 0);
-    if (FAILED(present)) {
-        RequestResourceRecreate(
-            session, status,
-            present == DXGI_ERROR_DEVICE_REMOVED ||
-                    present == DXGI_ERROR_DEVICE_RESET
-                ? L"The preview GPU device was reset; reconnecting."
-                : L"The clean preview could not present a frame; reconnecting.");
-    }
+    presentPending_ = true;
+    PresentPreview(session, status);
 }
 
 } // namespace fcs::host
