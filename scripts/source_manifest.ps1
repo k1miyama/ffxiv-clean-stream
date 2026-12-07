@@ -20,6 +20,10 @@ $FcsHostSources = @(
     "host\fcs_clipboard.cpp",
     "host\fcs_preview_window.cpp",
     "host\fcs_controller.cpp",
+    "host\fcs_controller_audio.cpp",
+    "host\fcs_audio_sources.cpp",
+    "host\fcs_audio_mixer.cpp",
+    "host\fcs_local_monitor.cpp",
     "host\fcs_target.cpp",
     "host\fcs_session.cpp",
     "host\fcs_preview_resources.cpp",
@@ -65,6 +69,37 @@ $FcsStatusDumpSource = "tests\fcs_status_dump.cpp"
 
 $FcsCaptureTestTargets = @(
     [pscustomobject]@{
+        Source = "tests\audio_route_policy_test.cpp"
+        Output = "AudioRoutePolicyTest.exe"
+        LinkCaptureSupport = $false
+    },
+    [pscustomobject]@{
+        Source = "tests\local_monitor_bridge_test.cpp"
+        Output = "LocalMonitorBridgeTest.exe"
+        LinkCaptureSupport = $false
+        AdditionalSources = @(
+            "host\fcs_local_monitor.cpp",
+            "host\fcs_audio_sources.cpp"
+        )
+        AdditionalLibraries = @("-lole32", "-lmmdevapi", "-luuid", "-lavrt", "-lshell32")
+    },
+    [pscustomobject]@{
+        Source = "tests\audio_buffer_test.cpp"
+        Output = "AudioBufferTest.exe"
+        LinkCaptureSupport = $false
+    },
+    [pscustomobject]@{
+        Source = "tests\audio_mixer_lifecycle_test.cpp"
+        Output = "AudioMixerLifecycleTest.exe"
+        LinkCaptureSupport = $false
+        AdditionalSources = @(
+            "host\fcs_audio_sources.cpp",
+            "host\fcs_audio_mixer.cpp",
+            "host\fcs_local_monitor.cpp"
+        )
+        AdditionalLibraries = @("-lole32", "-lmmdevapi", "-luuid", "-lavrt", "-lshell32")
+    },
+    [pscustomobject]@{
         Source = "tests\capture_e2e_test.cpp"
         Output = "CaptureE2ETest.exe"
     },
@@ -97,6 +132,7 @@ $FcsCaptureTestTargets = @(
         LinkCaptureSupport = $false
         AdditionalSources = @(
             "host\fcs_controller.cpp",
+            "host\fcs_controller_audio.cpp",
             "host\fcs_ui.cpp",
             "host\fcs_localization.cpp",
             "host\fcs_clipboard.cpp",
@@ -105,11 +141,15 @@ $FcsCaptureTestTargets = @(
             "host\fcs_preview_resources.cpp",
             "host\fcs_preview_frames.cpp"
         )
-        AdditionalLibraries = @("-lgdi32", "-lole32")
+        AdditionalLibraries = @("-lgdi32", "-lole32", "-lcomctl32", "-lshell32")
     }
 )
 
 $FcsTestRuns = @(
+    [pscustomobject]@{ Output = "AudioRoutePolicyTest.exe"; Arguments = @() },
+    [pscustomobject]@{ Output = "LocalMonitorBridgeTest.exe"; Arguments = @() },
+    [pscustomobject]@{ Output = "AudioBufferTest.exe"; Arguments = @() },
+    [pscustomobject]@{ Output = "AudioMixerLifecycleTest.exe"; Arguments = @() },
     [pscustomobject]@{ Output = "PlainLegacyRingProtocolTest.exe"; Arguments = @() },
     [pscustomobject]@{ Output = "GpuShareSelfTest.exe"; Arguments = @() },
     [pscustomobject]@{ Output = "HostPreviewLifecycleTest.exe"; Arguments = @() },

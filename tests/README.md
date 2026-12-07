@@ -17,6 +17,17 @@ overlay still ran exactly once. The keyed-sharing scenarios resize the fixture t
 
 ## Test structure
 
+- `audio_route_policy_test.cpp` checks automatic component detection and stereo preference,
+  and rejects physical, unrelated, or incorrectly configured stream endpoints.
+- `local_monitor_bridge_test.cpp` verifies local mute, unchanged stream PCM, isolated process
+  ancestry, restricted inherited handles, and cleanup after launcher/child death. Nonzero samples
+  stay in memory; real local playback receives only silence during the test.
+- `audio_buffer_test.cpp` checks source isolation, stereo mixing, silence, clipping,
+  bounded latency, wraparound, reset, and invalid floating-point samples without an audio device.
+- `audio_mixer_lifecycle_test.cpp` exercises the production WASAPI mixer with two silent,
+  test-owned processes. It verifies stream progress, stop/restart, source-exit failure, process
+  identity checks, and invalid endpoints. It never captures user applications or plays test tones.
+  It reports a skip when no render endpoint or supported process-loopback API is available.
 - `capture_e2e_support.hpp` exposes the shared fixture API. `capture_process_support.cpp`,
   `capture_ipc_support.cpp`, and `capture_gpu_support.cpp` implement process/injection, IPC, and GPU
   verification responsibilities as separate modules.
@@ -37,9 +48,16 @@ overlay still ran exactly once. The keyed-sharing scenarios resize the fixture t
   Its injected in-memory clipboard writer verifies the complete copied error without reading or
   changing the user's clipboard. It also checks English/Simplified Chinese switching before
   capture, while streaming or paused, during an error, and after End; translated diagnostics and numeric error details;
-  control text layout and usable status bounds at 480×480 through 1440×900 in both languages;
+  control text layout, compact instructions, and usable status bounds at 480×580 through 1440×900 in both languages;
   Windows language defaults; and saved-language startup. Language preferences
   are redirected to a temporary test directory so the user's settings are untouched.
+  Audio discovery, process identities, the stream component, local monitor, and the mixer are
+  test-local stubs: the test checks real checkbox notifications for FFXIV only, Spotify only, and
+  both, live selection changes, refresh/language preservation, video-only selection, missing/restored
+  component setup visibility without an arbitrary output fallback, and audio stop/resume on
+  Pause, End, preview X, and unexpected destruction without accessing the user's audio devices.
+  It verifies local-preview mute changes neither selected stream processes nor mixer start/stop counts.
+  A forced audio-only access error verifies the localized HRESULT, Copy error, and a successful retry.
 - `host_preview_gpu_test.cpp` drives the production renderer with test-owned 2560×1440 textures
   through both keyed and plain compatibility rings. It checks the actual GPU backbuffer's native
   dimensions and every pixel, including dark tonal detail, after arbitrary parent/surface resizing.

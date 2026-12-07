@@ -29,6 +29,9 @@ overlay was excluded.
 - `FfxivCleanStream.exe` and `FfxivCleanStreamHook64.dll` kept together in the same folder.
 - FFXIV Clean Stream running at the same permission level as FFXIV. If FFXIV runs as
   administrator, run FFXIV Clean Stream as administrator too.
+- Per-application audio requires Windows 11 or Windows build 20348 or newer, plus the basic
+  [VB-CABLE component](https://vb-audio.com/Cable/) installed once. Video capture remains available
+  without that component and on supported older Windows versions.
 
 Only one copy of FFXIV Clean Stream can run at a time.
 
@@ -43,9 +46,13 @@ the updated DLL.
 2. Start FFXIV in DirectX 11 mode.
 3. Load your overlay and wait until its UI is visible in the game (see **Overlay compatibility** above).
 4. Run `FfxivCleanStream.exe` at the same permission level as FFXIV.
-5. Click **Start / Resume**. Capture automatically follows the game's frame rate and resolution.
-6. Wait for the status to say **Ready** and for the separate preview window to appear.
-7. In Discord, share the application window named **FFXIV Clean Stream**. Do not select FFXIV or
+5. Under **Apps to share**, check FFXIV, Spotify, or any combination of listed apps. FFXIV is
+   checked initially. If **Set up stream audio** appears, complete the one-time setup below.
+   Uncheck every app for video only.
+6. Click **Start / Resume**. Capture automatically follows the game's frame rate and resolution.
+7. Wait for the status to say **Ready** and for the separate preview window to appear.
+8. In Discord, share the application window named **FFXIV Clean Stream** and enable sound for that
+   application. Do not select FFXIV or
    the controls window named **FFXIV Clean Stream — Standalone Controls**.
 
 If the app reports an error, click **Copy error** and paste the complete message into the
@@ -107,6 +114,35 @@ While capture is ready, the controls show the number of clean frames, frames dro
 preview was busy, and the worst measured CPU submission time. An occasional busy-frame drop is
 normal: the app drops work instead of making the game wait.
 
+## Application audio
+
+The **Apps to share** checklist controls sound independently of the game video. Check only
+**FFXIV (game)** for game audio, only Spotify for music, or both to mix them. Multiple checkboxes
+can stay selected. The app captures the selected applications' output; it does not capture a
+microphone or record the entire desktop's sound.
+
+Start playback in an app, then click **Refresh apps** if it is missing. Refreshing keeps the
+existing selections for apps that are still available. The audio status below the list reports
+whether audio is stopped, starting, active, or unavailable. Selections can be changed while capture
+is running. Uncheck every app for video only.
+
+Audio needs the basic VB-CABLE component installed once. Click **Set up stream audio** to open
+the [official VB-Audio download page](https://vb-audio.com/Cable/). Download the Windows package,
+extract it, run its setup program as administrator, and restart Windows as the vendor instructs.
+Then reopen this app and click **Refresh apps**. Keep your normal headphones or speakers as the
+Windows default playback device. If the installer changes that default, restore your listening
+device once. The app detects the component automatically; there is no output-device selector.
+The component is downloaded and installed by you, and is not bundled with this app.
+
+**Mute local preview** starts checked. It mutes the extra captured-audio copy in your headphones
+while the stream continues receiving the selected apps. Uncheck it to hear that local preview.
+This control does not change the original game or music apps' normal playback or volume. If you
+hear a second copy while previewing locally, check **Mute local preview** again.
+
+In Discord, share **FFXIV Clean Stream** with application sound enabled. Choose the clean preview
+for both video and application audio; avoid adding the original apps' audio again to the same
+stream. Pausing or ending capture also stops the audio relay.
+
 ## Troubleshooting
 
 | Message or problem | What to do |
@@ -122,7 +158,9 @@ normal: the app drops work instead of making the game wait.
 | Game performance drops | Check the busy-frame count, close other capture programs, and leave GPU headroom in FFXIV's graphics settings. Capture follows the game automatically and never waits for a busy preview. |
 | Discord's image is smaller or softer after resizing | Click **Match game size** and select your intended stream resolution in Discord. Resizing the preview does not reduce the native GPU frame, but window capture uses the displayed area. |
 | FFXIV Clean Stream says it is already running | Find and use the existing controls window, or close it before starting another copy. |
-| Discord has no FFXIV audio | The preview supplies video only. Select the appropriate audio source in Discord or use your normal audio-routing setup. |
+| Discord has no selected-app audio | Check the desired apps and inspect the audio status. Complete **Set up stream audio** if prompted, then enable application sound when sharing **FFXIV Clean Stream** in Discord. Start playback and click **Refresh apps** if an app is missing. |
+| Audio plays twice locally | Check **Mute local preview** to silence the extra preview copy. The original applications still play their own audio normally. |
+| The app asks to restore the Windows default output | Set your normal headphones or speakers as the Windows default playback device. The detected VB-CABLE component is reserved for the stream. |
 
 ## How it keeps the game responsive
 
@@ -143,7 +181,8 @@ is required.
 - Overlay removal depends on render order. Only overlays drawn after the frame is copied can be
   excluded. An overlay already baked into the game frame cannot be removed generically; see
   **Overlay compatibility** above.
-- The preview carries video only; it does not forward FFXIV audio.
+- App audio needs a compatible Windows version and one-time installation of the basic VB-CABLE
+  component. Video-only capture is available without either audio requirement.
 - Pausing, ending the stream, or closing the controller stops capture but does not remotely unload
   the helper. Fully exiting FFXIV unloads it.
 - The project contains no stealth or anti-cheat bypass behavior.

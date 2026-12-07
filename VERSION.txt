@@ -1,1 +1,1 @@
-0.1.9-standalone-prototype
+0.3.0-standalone-prototype

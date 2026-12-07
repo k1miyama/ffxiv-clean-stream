@@ -1,13 +1,27 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <wchar.h>
 
 #include "fcs_controller.hpp"
 #include "fcs_ui.hpp"
+#include "fcs_local_monitor.hpp"
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCommand) {
     using fcs::host::UiText;
     const auto language = fcs::host::LoadUiLanguage();
+    int launcherExit = 0;
+    if (!fcs::host::EnterStreamHostOrRunLauncher(instance, showCommand, launcherExit)) {
+        const HRESULT startupError = fcs::host::LocalPreviewError();
+        if (FAILED(startupError)) {
+            wchar_t text[256]{};
+            _snwprintf_s(text, _countof(text), _TRUNCATE, UiText(language,
+                L"The preview process could not be started (0x%08lX)."),
+                static_cast<unsigned long>(startupError));
+            MessageBoxW(nullptr, text, L"FFXIV Clean Stream", MB_OK | MB_ICONERROR);
+        }
+        return launcherExit;
+    }
     // A capture session has one controller/consumer. Two controller processes
     // would otherwise race over the bidirectional resource handshake and the
     // keyed-mutex ring, so exclude them before either can claim an IPC page.
@@ -43,13 +57,20 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCommand) {
         // Wake on the producer's frame event instead of a 16 ms polling timer.
         // All GPU and window operations remain on this UI thread.
         HANDLE frameEvent = controller.FrameEvent();
-        const DWORD count = frameEvent ? 1 : 0;
+        HANDLE waits[2]{};
+        DWORD count = 0;
+        const DWORD frameIndex = frameEvent ? count : MAXDWORD;
+        if (frameEvent) waits[count++] = frameEvent;
+        const HANDLE launcher = fcs::host::LocalMonitorLauncherProcess();
+        const DWORD launcherIndex = launcher ? count : MAXDWORD;
+        if (launcher) waits[count++] = launcher;
         const DWORD timeout = controller.HasPendingGpuWork() ? 1 : INFINITE;
         const DWORD ready = MsgWaitForMultipleObjectsEx(
-            count, count ? &frameEvent : nullptr, timeout,
+            count, count ? waits : nullptr, timeout,
             QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (ready == WAIT_FAILED) break;
-        if ((count && ready == WAIT_OBJECT_0) || ready == WAIT_TIMEOUT) {
+        if (launcher && ready == WAIT_OBJECT_0 + launcherIndex) break;
+        if ((frameEvent && ready == WAIT_OBJECT_0 + frameIndex) || ready == WAIT_TIMEOUT) {
             controller.Tick();
         }
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -62,6 +83,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCommand) {
         }
     }
     const int exitCode = static_cast<int>(message.wParam);
+    controller.Shutdown();
     CloseHandle(singleton);
+    fcs::host::CloseLocalMonitorBridge();
     return exitCode;
 }

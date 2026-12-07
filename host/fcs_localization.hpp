@@ -28,6 +28,11 @@ inline constexpr wchar_t kIntroText[] =
 inline constexpr wchar_t kAutomaticCaptureText[] =
     L"Native resolution; frame rate follows the game.\r\n"
     L"For native-size window sharing, click Match game size.";
+inline constexpr wchar_t kAudioSelectionHint[] =
+    L"Selected apps reach the stream.\r\n"
+    L"Local preview mute does not mute the stream.";
+inline constexpr wchar_t kAutomaticCaptureCompactText[] =
+    L"Native resolution; automatic frame rate.";
 inline constexpr wchar_t kInitialStatus[] =
     L"Nothing is attached. This app will not touch FFXIV until you click Start / Resume.";
 

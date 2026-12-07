@@ -1,6 +1,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <commctrl.h>
+#include <wchar.h>
 
 #include "fcs_controller.hpp"
 #include "fcs_preview_window.hpp"
@@ -18,7 +20,44 @@ constexpr int IDC_LANGUAGE = 1008;
 constexpr int IDC_INTRO = 1009;
 constexpr int IDC_AUTOMATIC_CAPTURE = 1010;
 constexpr int IDC_MATCH_GAME_SIZE = 1012;
+constexpr int IDC_AUDIO_HEADING = 1013;
+constexpr int IDC_AUDIO_APPS = 1014;
+constexpr int IDC_AUDIO_REFRESH = 1015;
+constexpr int IDC_AUDIO_HINT = 1016;
+constexpr int IDC_AUDIO_STATUS = 1019;
+constexpr int IDC_MUTE_LOCAL_PREVIEW = 1020;
+constexpr int IDC_AUDIO_SETUP = 1021;
 constexpr UINT_PTR STATUS_TIMER = 1;
+
+HostController* ControllerForWindow(HWND window);
+
+void UpdateAudioOptions(HWND window, HostController& controller) {
+    SendDlgItemMessageW(window, IDC_MUTE_LOCAL_PREVIEW, BM_SETCHECK,
+                        controller.LocalPreviewMuted() ? BST_CHECKED : BST_UNCHECKED, 0);
+    ShowWindow(GetDlgItem(window, IDC_AUDIO_SETUP),
+                controller.AudioSetupRequired() ? SW_SHOWNA : SW_HIDE);
+}
+
+void PopulateAudioControls(HWND window, HostController& controller) {
+    SetPropW(window, L"FcsAudioPopulating", reinterpret_cast<HANDLE>(1));
+    const UiLanguage language = controller.Language();
+    HWND list = GetDlgItem(window, IDC_AUDIO_APPS);
+    ListView_DeleteAllItems(list);
+    const AudioAppList& apps = controller.AudioSources();
+    for (UINT index = 0; index < apps.count; ++index) {
+        const AudioAppSource& source = apps.items[index];
+        LVITEMW item{};
+        item.mask = LVIF_TEXT | LVIF_PARAM;
+        item.iItem = static_cast<int>(index);
+        item.pszText = const_cast<wchar_t*>(source.game
+            ? UiText(language, L"FFXIV (game)") : source.name);
+        item.lParam = static_cast<LPARAM>(index);
+        const int inserted = ListView_InsertItem(list, &item);
+        if (inserted >= 0) ListView_SetCheckState(list, inserted, source.selected);
+    }
+    UpdateAudioOptions(window, controller);
+    RemovePropW(window, L"FcsAudioPopulating");
+}
 
 void MoveControl(HWND window, int id, int x, int y, int width, int height) {
     SetWindowPos(GetDlgItem(window, id), nullptr, x, y, width, height,
@@ -46,9 +85,11 @@ void LayoutControls(HWND window) {
     constexpr int margin = 18;
     constexpr int gap = 12;
     const int width = client.right > 2 * margin ? client.right - 2 * margin : 1;
+    const bool compact = client.bottom < 650;
+    ShowWindow(GetDlgItem(window, IDC_INTRO), compact ? SW_HIDE : SW_SHOWNA);
     const int introHeight = WrappedTextHeight(window, IDC_INTRO, width);
     MoveControl(window, IDC_INTRO, margin, 58, width, introHeight);
-    int y = 58 + introHeight + 16;
+    int y = compact ? 58 : 58 + introHeight + 12;
     const int columns = width >= 420 ? 3 : 2;
     const int buttonWidth = (width - (columns - 1) * gap) / columns;
     const int primaryButtons[] = {IDC_START, IDC_PAUSE, IDC_END};
@@ -63,9 +104,32 @@ void LayoutControls(HWND window) {
     MoveControl(window, IDC_MATCH_GAME_SIZE, margin + utilityWidth + gap, y,
                 utilityWidth, 34);
     y += 46 + 8;
+    HostController* controller = ControllerForWindow(window);
+    const UiLanguage language = controller ? controller->Language() : UiLanguage::English;
+    SetDlgItemTextW(window, IDC_AUTOMATIC_CAPTURE, UiText(language,
+        compact ? kAutomaticCaptureCompactText : kAutomaticCaptureText));
     const int automaticHeight = WrappedTextHeight(window, IDC_AUTOMATIC_CAPTURE, width);
     MoveControl(window, IDC_AUTOMATIC_CAPTURE, margin, y, width, automaticHeight);
-    y += automaticHeight + 18;
+    y += automaticHeight + 12;
+    MoveControl(window, IDC_AUDIO_HEADING, margin, y + 4, width - 152, 24);
+    MoveControl(window, IDC_AUDIO_REFRESH, margin + width - 140, y, 140, 30);
+    y += 38;
+    int audioListHeight = compact ? 96 : 112;
+    if (client.bottom > 900) audioListHeight += (client.bottom - 900) / 3;
+    if (audioListHeight > 200) audioListHeight = 200;
+    MoveControl(window, IDC_AUDIO_APPS, margin, y, width, audioListHeight);
+    ListView_SetColumnWidth(GetDlgItem(window, IDC_AUDIO_APPS), 0,
+                            width - GetSystemMetrics(SM_CXVSCROLL) - 8);
+    y += audioListHeight + 8;
+    MoveControl(window, IDC_MUTE_LOCAL_PREVIEW, margin, y, utilityWidth, 30);
+    MoveControl(window, IDC_AUDIO_SETUP, margin + utilityWidth + gap, y,
+                utilityWidth, 30);
+    y += 38;
+    const int hintHeight = WrappedTextHeight(window, IDC_AUDIO_HINT, width);
+    MoveControl(window, IDC_AUDIO_HINT, margin, y, width, hintHeight);
+    y += hintHeight + 8;
+    MoveControl(window, IDC_AUDIO_STATUS, margin, y, width, 48);
+    y += 56;
     const int statusHeight = client.bottom - y - margin;
     MoveControl(window, IDC_STATUS, margin, y, width,
                 statusHeight > 1 ? statusHeight : 1);
@@ -80,12 +144,18 @@ void ApplyLanguage(HWND window, HostController& controller) {
         {IDC_PAUSE, L"Pause capture"}, {IDC_END, L"End stream"},
         {IDC_MATCH_GAME_SIZE, L"Match game size"},
         {IDC_AUTOMATIC_CAPTURE, kAutomaticCaptureText},
+        {IDC_AUDIO_HEADING, L"Apps to share"},
+        {IDC_AUDIO_REFRESH, L"Refresh apps"},
+        {IDC_MUTE_LOCAL_PREVIEW, L"Mute local preview"},
+        {IDC_AUDIO_SETUP, L"Set up stream audio"},
+        {IDC_AUDIO_HINT, kAudioSelectionHint},
     };
     for (const auto& label : labels) {
         SetDlgItemTextW(window, label.id, UiText(language, label.text));
     }
     SendDlgItemMessageW(window, IDC_LANGUAGE, CB_SETCURSEL,
                         language == UiLanguage::SimplifiedChinese ? 1 : 0, 0);
+    PopulateAudioControls(window, controller);
     LayoutControls(window);
 }
 
@@ -169,6 +239,46 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
             18, 196, 644, 48, window,
             reinterpret_cast<HMENU>(IDC_AUTOMATIC_CAPTURE), instance, nullptr);
         SendMessageW(automaticCapture, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        const struct { int id; const wchar_t* text; } audioLabels[] = {
+            {IDC_AUDIO_HEADING, L"Apps to share"},
+            {IDC_AUDIO_HINT, kAudioSelectionHint},
+        };
+        for (const auto& label : audioLabels) {
+            HWND child = CreateWindowExW(0, L"STATIC", label.text,
+                WS_CHILD | WS_VISIBLE, 18, 250, 644, 24, window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(label.id)), instance, nullptr);
+            SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        }
+        HWND audioRefresh = CreateWindowExW(0, L"BUTTON", L"Refresh apps",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP, 520, 310, 140, 30, window,
+            reinterpret_cast<HMENU>(IDC_AUDIO_REFRESH), instance, nullptr);
+        SendMessageW(audioRefresh, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        HWND audioApps = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_NOCOLUMNHEADER |
+                LVS_SHOWSELALWAYS,
+            18, 350, 644, 112, window, reinterpret_cast<HMENU>(IDC_AUDIO_APPS),
+            instance, nullptr);
+        SendMessageW(audioApps, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        ListView_SetExtendedListViewStyle(audioApps,
+            LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+        LVCOLUMNW column{};
+        column.mask = LVCF_WIDTH;
+        column.cx = 620;
+        ListView_InsertColumn(audioApps, 0, &column);
+        HWND localMute = CreateWindowExW(0, L"BUTTON", L"Mute local preview",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+            18, 470, 310, 30, window, reinterpret_cast<HMENU>(IDC_MUTE_LOCAL_PREVIEW),
+            instance, nullptr);
+        SendMessageW(localMute, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        HWND audioSetup = CreateWindowExW(0, L"BUTTON", L"Set up stream audio",
+            WS_CHILD | WS_TABSTOP, 340, 470, 310, 30, window,
+            reinterpret_cast<HMENU>(IDC_AUDIO_SETUP), instance, nullptr);
+        SendMessageW(audioSetup, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        HWND audioStatus = CreateWindowExW(0, L"EDIT", L"",
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY,
+            18, 490, 644, 48, window, reinterpret_cast<HMENU>(IDC_AUDIO_STATUS),
+            instance, nullptr);
+        SendMessageW(audioStatus, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         HWND statusLabel = CreateWindowExW(
             0, L"EDIT",
             kInitialStatus,
@@ -179,6 +289,8 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
                      reinterpret_cast<WPARAM>(font), TRUE);
         if (controller) {
             controller->BindControls(statusLabel, copyError);
+            controller->BindAudioControls(audioStatus);
+            controller->RefreshAudioSources();
             ApplyLanguage(window, *controller);
         }
         SetTimer(window, STATUS_TIMER, 100, nullptr);
@@ -199,6 +311,7 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
         }
         if (LOWORD(wParam) == IDC_START) {
             controller->StartCapture();
+            PopulateAudioControls(window, *controller);
         }
         if (LOWORD(wParam) == IDC_PAUSE) {
             controller->PauseCapture();
@@ -213,13 +326,50 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
             HIWORD(wParam) == BN_CLICKED) {
             controller->CopyErrorToClipboard();
         }
+        if (LOWORD(wParam) == IDC_AUDIO_REFRESH && HIWORD(wParam) == BN_CLICKED) {
+            controller->RefreshAudioSources();
+            PopulateAudioControls(window, *controller);
+        }
+        if (LOWORD(wParam) == IDC_MUTE_LOCAL_PREVIEW && HIWORD(wParam) == BN_CLICKED) {
+            controller->SetLocalPreviewMuted(SendDlgItemMessageW(
+                window, IDC_MUTE_LOCAL_PREVIEW, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            UpdateAudioOptions(window, *controller);
+        }
+        if (LOWORD(wParam) == IDC_AUDIO_SETUP && HIWORD(wParam) == BN_CLICKED) {
+            controller->OpenAudioSetup();
+        }
         return 0;
+    case WM_NOTIFY: {
+        const auto* notification = reinterpret_cast<const NMHDR*>(lParam);
+        if (!controller || !notification || notification->idFrom != IDC_AUDIO_APPS ||
+            notification->code != LVN_ITEMCHANGED ||
+            GetPropW(window, L"FcsAudioPopulating")) return 0;
+        const auto* changed = reinterpret_cast<const NMLISTVIEW*>(lParam);
+        if (changed->iItem < 0 || !(changed->uChanged & LVIF_STATE) ||
+            !((changed->uOldState ^ changed->uNewState) & LVIS_STATEIMAGEMASK)) return 0;
+        LVITEMW item{};
+        item.mask = LVIF_PARAM;
+        item.iItem = changed->iItem;
+        if (!ListView_GetItem(notification->hwndFrom, &item)) return 0;
+        const UINT index = static_cast<UINT>(item.lParam);
+        const bool selected = ((changed->uNewState & LVIS_STATEIMAGEMASK) >> 12) == 2;
+        if (!controller->SetAudioSourceSelected(index, selected)) {
+            const AudioAppList& apps = controller->AudioSources();
+            SetPropW(window, L"FcsAudioPopulating", reinterpret_cast<HANDLE>(1));
+            if (index < apps.count) {
+                ListView_SetCheckState(notification->hwndFrom, changed->iItem,
+                                       apps.items[index].selected);
+            }
+            RemovePropW(window, L"FcsAudioPopulating");
+        }
+        return 0;
+    }
     case WM_SIZE:
         if (wParam != SIZE_MINIMIZED) LayoutControls(window);
         return 0;
     case WM_GETMINMAXINFO: {
         auto* limits = reinterpret_cast<MINMAXINFO*>(lParam);
-        RECT minimum{0, 0, 480, 480};
+        RECT minimum{0, 0, 480, 580};
         AdjustWindowRectEx(&minimum,
             static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
             static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)));
@@ -236,7 +386,10 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
         SetTimer(window, STATUS_TIMER, 100, nullptr);
         return 0;
     case WM_TIMER:
-        if (controller && wParam == STATUS_TIMER) controller->Tick();
+        if (controller && wParam == STATUS_TIMER) {
+            controller->Tick();
+            UpdateAudioOptions(window, *controller);
+        }
         return 0;
     case WM_DESTROY:
         KillTimer(window, STATUS_TIMER);
@@ -255,6 +408,10 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
 
 bool CreateHostWindows(HINSTANCE instance, int showCommand,
                        HostController& controller) {
+    INITCOMMONCONTROLSEX commonControls{};
+    commonControls.dwSize = sizeof(commonControls);
+    commonControls.dwICC = ICC_LISTVIEW_CLASSES;
+    if (!InitCommonControlsEx(&commonControls)) return false;
     WNDCLASSEXW controlClass{};
     controlClass.cbSize = sizeof(controlClass);
     controlClass.lpfnWndProc = ControlWindowProc;
@@ -270,8 +427,27 @@ bool CreateHostWindows(HINSTANCE instance, int showCommand,
     controller.BindPreviewWindow(previewWindow);
     constexpr DWORD controlStyle =
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-    RECT bounds{0, 0, 680, 540};
+    RECT bounds{0, 0, 680, 680};
     AdjustWindowRectEx(&bounds, controlStyle, FALSE, 0);
+    RECT workArea{};
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
+        RECT minimum{0, 0, 480, 580};
+        AdjustWindowRectEx(&minimum, controlStyle, FALSE, 0);
+        const LONG availableWidth = workArea.right - workArea.left - 32;
+        const LONG availableHeight = workArea.bottom - workArea.top - 32;
+        const LONG minimumWidth = minimum.right - minimum.left;
+        const LONG minimumHeight = minimum.bottom - minimum.top;
+        const LONG initialWidth = bounds.right - bounds.left;
+        const LONG initialHeight = bounds.bottom - bounds.top;
+        if (initialWidth > availableWidth) {
+            bounds.right = bounds.left +
+                (availableWidth > minimumWidth ? availableWidth : minimumWidth);
+        }
+        if (initialHeight > availableHeight) {
+            bounds.bottom = bounds.top +
+                (availableHeight > minimumHeight ? availableHeight : minimumHeight);
+        }
+    }
     HWND controlWindow = CreateWindowExW(
         0, L"FcsControlWindow",
         UiText(controller.Language(), kControlTitle), controlStyle,

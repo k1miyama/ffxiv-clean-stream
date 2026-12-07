@@ -40,6 +40,7 @@ void HostController::OnPreviewWindowDestroyed(HWND window) {
     }
     if (!expected) {
         session_.RequestStop();
+        StopAudio();
         lastStatusUpdate_ = 0;
         SetEndedStatus();
     }
@@ -102,6 +103,7 @@ void HostController::SetLanguage(UiLanguage language) {
     if (language != UiLanguage::English &&
         language != UiLanguage::SimplifiedChinese) return;
     language_ = language;
+    UpdateAudioStatus();
     RefreshStatusText();
     if (HasPreviewWindow() && !HasPreviewDevice()) {
         InvalidateRect(previewWindow_, nullptr, FALSE);
@@ -111,10 +113,12 @@ void HostController::SetLanguage(UiLanguage language) {
 void HostController::RefreshStatusText() {
     const wchar_t* text = language_ == UiLanguage::SimplifiedChinese
         ? statusChinese_ : statusEnglish_;
-    const bool isError = statusSeverity_ == StatusSeverity::Error;
+    const bool videoError = statusSeverity_ == StatusSeverity::Error;
+    const bool isError = videoError || audioErrorText_[0];
     if (isError) {
         wcsncpy_s(copyableError_,
-                  sizeof(copyableError_) / sizeof(copyableError_[0]), text,
+                  sizeof(copyableError_) / sizeof(copyableError_[0]),
+                  videoError ? text : audioErrorText_,
                   _TRUNCATE);
     } else {
         copyableError_[0] = L'\0';
@@ -140,6 +144,7 @@ void HostController::CopyErrorToClipboard() {
 }
 
 void HostController::CloseSession() {
+    StopAudio();
     session_.RequestStop();
     preview_.Reset();
     session_.Close();
@@ -201,6 +206,9 @@ void HostController::StartCapture() {
                 return;
             }
             session_.Resume();
+            audioRequested_ = true;
+            audioStarted_ = false;
+            audioConfigError_ = S_OK;
             SetStatus(L"Resuming clean capture...");
             return;
         }
@@ -229,7 +237,12 @@ void HostController::StartCapture() {
     if (!InjectHook(target.pid, error, 256)) {
         SetStatus(error, StatusSeverity::Error);
         CloseSession();
+    } else {
+        audioRequested_ = true;
+        audioStarted_ = false;
+        audioConfigError_ = S_OK;
     }
+    UpdateAudioStatus();
 }
 
 void HostController::PauseCapture() {
@@ -240,6 +253,7 @@ void HostController::PauseCapture() {
         return;
     }
     if (session_.Pause()) {
+        StopAudio();
         SetStatus(
             L"GPU frame copies are paused. Click Start / Resume to resume.");
     }
@@ -248,6 +262,7 @@ void HostController::PauseCapture() {
 void HostController::EndCapture() {
     if (shuttingDown_) return;
     session_.RequestStop();
+    StopAudio();
     ClosePreviewWindow();
     lastStatusUpdate_ = 0;
     if (!shuttingDown_) SetEndedStatus();
@@ -328,7 +343,20 @@ void HostController::UpdateStatus() {
 }
 
 void HostController::Tick() {
-    if (shuttingDown_ || !HasPreviewWindow()) return;
+    if (shuttingDown_) return;
+    const UINT64 now = GetTickCount64();
+    FcsIpcV1* ipc = session_.Data();
+    if (audioRequested_ && ipc &&
+        (ipc->state == FCS_STATE_ERROR || ipc->state == FCS_STATE_HOOK_ORDER_LOST)) {
+        StopAudio();
+    }
+    if (audioRequested_ && !audioStarted_ && ipc &&
+        ipc->state == FCS_STATE_STREAMING && !ipc->stopRequested) RestartAudio();
+    if (!lastAudioStatusUpdate_ || now - lastAudioStatusUpdate_ >= 500) {
+        lastAudioStatusUpdate_ = now;
+        UpdateAudioStatus();
+    }
+    if (!HasPreviewWindow()) return;
     StableMetadata metadata{};
     if (session_.ReadStableMetadata(metadata) &&
         (metadata.width != nativeWidth_ || metadata.height != nativeHeight_)) {
@@ -339,7 +367,6 @@ void HostController::Tick() {
     }
     preview_.ServiceHostResourceRequest(session_, StatusReporter());
     preview_.ConsumeFrames(session_, StatusReporter());
-    const UINT64 now = GetTickCount64();
     if (!lastStatusUpdate_ || now - lastStatusUpdate_ >= 500) {
         lastStatusUpdate_ = now;
         UpdateStatus();

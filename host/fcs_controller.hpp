@@ -8,6 +8,7 @@
 #include "fcs_preview.hpp"
 #include "fcs_session.hpp"
 #include "fcs_status.hpp"
+#include "fcs_audio.hpp"
 
 namespace fcs::host {
 
@@ -24,6 +25,14 @@ public:
 
     void BindPreviewWindow(HWND window);
     void BindControls(HWND statusLabel, HWND copyErrorButton);
+    void BindAudioControls(HWND audioStatusLabel);
+    const AudioAppList& AudioSources() const { return audioSources_; }
+    void RefreshAudioSources();
+    bool SetAudioSourceSelected(UINT index, bool selected);
+    bool LocalPreviewMuted() const;
+    void SetLocalPreviewMuted(bool muted);
+    bool AudioSetupRequired() const { return audioSetupRequired_; }
+    void OpenAudioSetup();
     void OnPreviewWindowDestroyed(HWND window);
 
     void StartCapture();
@@ -59,11 +68,24 @@ private:
     bool EnsurePreviewWindow();
     void SetEndedStatus();
     void UpdateStatus();
+    void RestartAudio();
+    void StopAudio();
+    void UpdateAudioStatus();
 
     HINSTANCE instance_ = nullptr;
     ClipboardWriter clipboardWriter_ = nullptr;
     CaptureSession session_;
     PreviewRenderer preview_;
+    AudioMixer audio_;
+    AudioAppList audioSources_{};
+    wchar_t audioErrorText_[512]{};
+    HWND audioStatusLabel_ = nullptr;
+    HRESULT audioConfigError_ = S_OK;
+    HRESULT audioRouteError_ = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    bool audioRequested_ = false;
+    bool audioStarted_ = false;
+    bool audioSetupRequired_ = true;
+    UINT64 lastAudioStatusUpdate_ = 0;
     HWND previewWindow_ = nullptr;
     HWND statusLabel_ = nullptr;
     HWND copyErrorButton_ = nullptr;
