@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Share a separate FFXIV preview in Discord while keeping overlays visible in your own game window.
+Share or record a separate FFXIV window while keeping overlays visible in your own game window.
 
 ![FFXIV Clean Stream controls in English](assets/screenshots/controls-en.png)
 
@@ -13,9 +13,12 @@ Share a separate FFXIV preview in Discord while keeping overlays visible in your
 3. Open `FfxivCleanStream.exe`. Use **Language / 语言** to choose English or 简体中文.
 4. Under **Apps to share**, check the apps whose sound you want to share. Leave all unchecked for video only.
 5. Click **Start / Resume** and wait for the preview to appear.
-6. In Discord, share the window named **FFXIV Clean Stream** and turn on application sound if wanted.
+6. In your screen-sharing, streaming, or recording software, select the window named **FFXIV Clean Stream**.
 
-Do not select the game, your whole screen, or the controls window. Check that the shared preview hides the overlay before going live.
+- **Discord:** share the **FFXIV Clean Stream** window.
+- **OBS:** add [Window Capture](https://obsproject.com/kb/window-capture-sources) and select **FFXIV Clean Stream**.
+
+Do not select the game, your whole screen, or the controls window. Check that the captured window hides the overlay before sharing or recording.
 
 If the app cannot access FFXIV, close it, right-click `FfxivCleanStream.exe`, and choose **Run as administrator**.
 
@@ -23,9 +26,9 @@ If the app cannot access FFXIV, close it, right-click `FfxivCleanStream.exe`, an
 
 - Choose **Match game**, **1920 × 1080**, or **1280 × 720** in the window-size list.
 - You can still drag the preview's edges or maximize it; the list then shows **Custom**.
-- This changes only the displayed window size. The captured frame keeps the game's resolution and aspect ratio. Choose stream quality separately in Discord.
+- This changes only the displayed window size. The captured frame keeps the game's resolution and aspect ratio. Choose output quality separately in your streaming or recording software.
 - **Pause capture** freezes the preview. **Start / Resume** continues it.
-- **End stream** or the preview's **X** closes the preview. To share again, click **Start / Resume** and select the new preview in Discord.
+- **End stream** or the preview's **X** closes the preview. To capture it again, click **Start / Resume** and select the new window in your sharing or recording software.
 
 ## Share sound
 
@@ -37,12 +40,19 @@ For app audio, use Windows 11 and install [VB-CABLE](https://vb-audio.com/Cable/
 
 Check FFXIV, a music app, or both under **Apps to share**. Start playback and click **Refresh apps** if an app is missing.
 
+Enable audio capture for **FFXIV Clean Stream** in your sharing or recording software:
+
+- **Discord:** turn on application sound.
+- **OBS:** enable **Capture Audio** in Window Capture if available, or add [Application Audio Capture](https://obsproject.com/kb/application-audio-capture-guide) and select **FFXIV Clean Stream**.
+
+To capture only the selected apps, avoid also capturing desktop audio.
+
 **Mute local preview** silences only the extra preview sound you hear. Viewers still hear the selected apps, and the apps' normal sound stays unchanged. Leave it checked if you hear sound twice.
 
 ## If something goes wrong
 
-- **Overlay still visible:** make sure Discord is sharing **FFXIV Clean Stream**. Restart FFXIV, wait for the overlay, then start Clean Stream again.
-- **No sound:** check the selected apps, finish VB-CABLE setup, and enable application sound in Discord.
+- **Overlay still visible:** make sure your sharing or recording software is capturing **FFXIV Clean Stream**. Restart FFXIV, wait for the overlay, then start Clean Stream again.
+- **No sound:** check the selected apps, finish VB-CABLE setup, and enable audio capture for Clean Stream in your sharing or recording software.
 - **An error appears:** click **Copy error** and paste it into a [bug report](https://github.com/k1miyama/ffxiv-clean-stream/issues/new/choose).
 
 ## Update

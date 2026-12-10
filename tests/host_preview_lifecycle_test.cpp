@@ -979,7 +979,7 @@ int main() {
         !ExpectText(GetDlgItem(control, 1019),
             L"正在共享 2 个应用的声音。音量：0%。本地预览已静音，观众仍能听到声音。") ||
         !ExpectText(statusLabel,
-            L"已就绪。请在 Discord 中共享“FFXIV Clean Stream”窗口。\r\n\r\n"
+            L"已就绪。请共享或录制“FFXIV Clean Stream”窗口。\r\n\r\n"
             L"已获取画面：12345 帧    忙碌时跳过：9 帧\r\n"
             L"画面处理最长耗时：25.0 微秒\r\n\r\n"
             L"游戏画面已连接。") ||
