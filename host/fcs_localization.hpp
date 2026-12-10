@@ -27,7 +27,7 @@ inline constexpr wchar_t kIntroText[] =
     L"3. In Discord, share ‘FFXIV Clean Stream’ — not FFXIV.";
 inline constexpr wchar_t kAutomaticCaptureText[] =
     L"Native resolution; frame rate follows the game.\r\n"
-    L"For native-size window sharing, click Match game size.";
+    L"Window size changes only the preview's display size.";
 inline constexpr wchar_t kAudioSelectionHint[] =
     L"Selected apps reach the stream.\r\n"
     L"Local preview mute does not mute the stream.";

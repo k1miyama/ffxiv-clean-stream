@@ -85,8 +85,9 @@ UI languages use English. Your selection is saved per Windows user in
 ## Controls, window size, and capture quality
 
 - **Start / Resume** starts capture, resumes after a pause, or creates a new preview after an end.
-- **Match game size** makes the preview's client area match the game's frame dimensions in physical
-  pixels. Use it before sharing the preview window at native resolution.
+- The **Window size** selector offers **Match game**, **1920 × 1080**, **1280 × 720**, and
+  **Custom**. A preset sets the preview's client area in physical pixels. **Match game** makes it
+  follow the game's frame dimensions; use it for a native-size preview.
 - **Pause capture** stops new GPU frame copies. Click **Start / Resume** to continue.
 - **End stream** stops capture, releases the controller's preview resources, and closes the
   shareable preview window. Closing the preview with its **X** button does the same thing.
@@ -95,20 +96,29 @@ UI languages use English. Your selection is saved per Windows user in
 - Closing the controls window exits the controller. The small capture helper stays loaded until
   FFXIV exits, even when capture is paused or the stream is ended.
 
-Both the controls and preview windows can be resized and maximized. The preview starts at the
-game's frame dimensions. Its GPU capture and presentation buffers keep those native dimensions
-when you resize the window; resizing changes the display size and preserves the game's aspect
-ratio. A 2560 × 1440 game frame remains a 2560 × 1440 capture frame.
+Both the controls and preview windows can be resized and maximized. The preview starts in
+**Match game** mode. Choose **1920 × 1080** or **1280 × 720** for a fixed display size, or drag
+or maximize the preview to switch to **Custom**. Its GPU capture and presentation buffers retain
+the game's native resolution in every mode; resizing changes only the display size and preserves
+the game's aspect ratio. A 2560 × 1440 game frame remains a 2560 × 1440 capture frame even in a
+1920 × 1080 window.
 
-There are no resolution or FPS selectors. Every game presentation is eligible for capture, and the
-preview wakes when new frames arrive instead of polling at a fixed frame rate. If the GPU ring or
-preview is busy, the app skips work instead of blocking FFXIV. The delivered frame rate can still
-be limited by available GPU capacity, Windows composition, or your streaming software.
+If the game's resolution changes, the preview updates its aspect ratio while keeping your preset
+or custom window size. Choose **Match game** to follow the native dimensions again. Your window
+size choice is kept across **End stream** and **Start / Resume** while the app stays open; a fresh
+app launch starts in **Match game** mode.
+
+The window-size selector does not change capture resolution. There is no FPS selector. Every game
+presentation is eligible for capture, and the preview wakes when new frames arrive instead of
+polling at a fixed frame rate. If the GPU ring or preview is busy, the app skips work instead of
+blocking FFXIV. The delivered frame rate can still be limited by available GPU capacity, Windows
+composition, or your streaming software.
 
 Discord window capture sees the displayed window area. If you make the preview smaller, Discord
-may capture that smaller display even though the app retains the full-resolution GPU frame. Click
-**Match game size** to restore a native-size window before sharing. Discord separately controls the
-encoded stream resolution and frame rate; choose the corresponding quality settings there.
+may capture that smaller display even though the app retains the full-resolution GPU frame. Choose
+**Match game** in the window-size selector to restore a native-size window before sharing. Discord
+separately controls the encoded stream resolution and frame rate; choose the corresponding quality
+settings there.
 
 While capture is ready, the controls show the number of clean frames, frames dropped because the
 preview was busy, and the worst measured CPU submission time. An occasional busy-frame drop is
@@ -156,7 +166,7 @@ stream. Pausing or ending capture also stops the audio relay.
 | The preview is black, frozen, or reports a GPU error | Click **Copy error**, then click **End stream** and **Start / Resume**. If it still fails, run `GpuShareSelfTest.exe` and include the copied message in a bug report. |
 | Discord stays black after restarting the stream | Stop sharing the old preview in Discord and select the newly created **FFXIV Clean Stream** window. |
 | Game performance drops | Check the busy-frame count, close other capture programs, and leave GPU headroom in FFXIV's graphics settings. Capture follows the game automatically and never waits for a busy preview. |
-| Discord's image is smaller or softer after resizing | Click **Match game size** and select your intended stream resolution in Discord. Resizing the preview does not reduce the native GPU frame, but window capture uses the displayed area. |
+| Discord's image is smaller or softer after resizing | Choose **Match game** in the window-size selector and select your intended stream resolution in Discord. Resizing the preview does not reduce the native GPU frame, but window capture uses the displayed area. |
 | FFXIV Clean Stream says it is already running | Find and use the existing controls window, or close it before starting another copy. |
 | Discord has no selected-app audio | Check the desired apps and inspect the audio status. Complete **Set up stream audio** if prompted, then enable application sound when sharing **FFXIV Clean Stream** in Discord. Start playback and click **Refresh apps** if an app is missing. |
 | Audio plays twice locally | Check **Mute local preview** to silence the extra preview copy. The original applications still play their own audio normally. |

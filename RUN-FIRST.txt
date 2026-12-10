@@ -27,11 +27,19 @@ UPDATING: Fully exit FFXIV and close this app before replacing the EXE and DLL
 together. Then restart FFXIV, your overlays, and the updated app. Ending capture
 alone does not unload the old helper DLL from the game.
 
-Both windows can be resized and maximized. The captured GPU frame stays at
-FFXIV's native resolution when you resize the preview, and its aspect ratio is
-preserved. There are no FPS or resolution selectors.
+Both windows can be resized and maximized. The Window size selector offers
+“Match game”, “1920 × 1080”, “1280 × 720”, and “Custom”. Presets set only the
+preview's client area in physical pixels. Drag or maximize the preview to use
+Custom sizing. The captured GPU frame and presentation buffers stay at FFXIV's
+native resolution, and the displayed picture preserves the game's aspect ratio.
 
-Discord window capture uses the displayed window area. Click “Match game size”
+A game-resolution change updates the picture's aspect ratio while preserving
+your preset or custom window size. “Match game” follows the native dimensions
+again. The choice is kept across End / Resume while this app stays open; the
+next app launch starts in Match game mode. Frame rate still follows FFXIV
+automatically, with no FPS selector.
+
+Discord window capture uses the displayed window area. Choose “Match game”
 to restore a native-size preview before sharing at full resolution. Discord
 still chooses the encoded stream quality, so choose matching quality there.
 

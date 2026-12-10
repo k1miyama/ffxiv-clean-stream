@@ -41,10 +41,14 @@ overlay still ran exactly once. The keyed-sharing scenarios resize the fixture t
   attempted without FPS rate skips, including when an older controller writes the retired 15-FPS
   setting. Reported synthetic frame rates describe the test machine and fixture, not FFXIV performance.
 - `host_preview_lifecycle_test.cpp` uses only hidden test-owned windows and safe in-process target
-  stubs to exercise Start, End, Copy error, and Match game size buttons, preview X, native physical
+  stubs to exercise Start, End, Copy error, and the window-size selector, preview X, native physical
   pixel sizing, arbitrary window sizes, resize/maximize styles, aspect-preserving presentation, retained IPC
   session, no-reinjection resume, and unexpected-window-destruction cleanup. It checks that the FPS
-  and resolution selectors are absent and capture automatically uses game-paced settings.
+  and capture-resolution selectors are absent and capture automatically uses game-paced settings.
+  Display presets (1920×1080 and 1280×720) are exercised through real combo notifications before
+  capture and after End; game-resolution changes preserve preset/Custom window dimensions and
+  leave native capture metadata unchanged. Manual resizing enters Custom mode, Match game restores
+  native sizing, and End/Resume plus language changes retain the selected display size.
   Its injected in-memory clipboard writer verifies the complete copied error without reading or
   changing the user's clipboard. It also checks English/Simplified Chinese switching before
   capture, while streaming or paused, during an error, and after End; translated diagnostics and numeric error details;

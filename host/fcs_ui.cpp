@@ -19,7 +19,7 @@ constexpr int IDC_COPY_ERROR = 1007;
 constexpr int IDC_LANGUAGE = 1008;
 constexpr int IDC_INTRO = 1009;
 constexpr int IDC_AUTOMATIC_CAPTURE = 1010;
-constexpr int IDC_MATCH_GAME_SIZE = 1012;
+constexpr int IDC_WINDOW_SIZE = 1012;
 constexpr int IDC_AUDIO_HEADING = 1013;
 constexpr int IDC_AUDIO_APPS = 1014;
 constexpr int IDC_AUDIO_REFRESH = 1015;
@@ -30,6 +30,27 @@ constexpr int IDC_AUDIO_SETUP = 1021;
 constexpr UINT_PTR STATUS_TIMER = 1;
 
 HostController* ControllerForWindow(HWND window);
+
+void UpdateWindowSizeOption(HWND window, HostController& controller) {
+    HWND combo = GetDlgItem(window, IDC_WINDOW_SIZE);
+    if (!SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0)) {
+        SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(controller.WindowSize()), 0);
+    }
+}
+
+void PopulateWindowSizes(HWND window, HostController& controller) {
+    const wchar_t* labels[] = {
+        L"Window: Match game", L"Window: 1920 × 1080",
+        L"Window: 1280 × 720", L"Window: Custom",
+    };
+    HWND combo = GetDlgItem(window, IDC_WINDOW_SIZE);
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    for (const wchar_t* label : labels) {
+        SendMessageW(combo, CB_ADDSTRING, 0,
+            reinterpret_cast<LPARAM>(UiText(controller.Language(), label)));
+    }
+    UpdateWindowSizeOption(window, controller);
+}
 
 void UpdateAudioOptions(HWND window, HostController& controller) {
     SendDlgItemMessageW(window, IDC_MUTE_LOCAL_PREVIEW, BM_SETCHECK,
@@ -101,8 +122,8 @@ void LayoutControls(HWND window) {
     y += ((3 + columns - 1) / columns) * 46;
     const int utilityWidth = (width - gap) / 2;
     MoveControl(window, IDC_COPY_ERROR, margin, y, utilityWidth, 34);
-    MoveControl(window, IDC_MATCH_GAME_SIZE, margin + utilityWidth + gap, y,
-                utilityWidth, 34);
+    MoveControl(window, IDC_WINDOW_SIZE, margin + utilityWidth + gap, y,
+                utilityWidth, 170);
     y += 46 + 8;
     HostController* controller = ControllerForWindow(window);
     const UiLanguage language = controller ? controller->Language() : UiLanguage::English;
@@ -142,7 +163,6 @@ void ApplyLanguage(HWND window, HostController& controller) {
     const struct { int id; const wchar_t* text; } labels[] = {
         {IDC_INTRO, kIntroText}, {IDC_START, L"Start / Resume"},
         {IDC_PAUSE, L"Pause capture"}, {IDC_END, L"End stream"},
-        {IDC_MATCH_GAME_SIZE, L"Match game size"},
         {IDC_AUTOMATIC_CAPTURE, kAutomaticCaptureText},
         {IDC_AUDIO_HEADING, L"Apps to share"},
         {IDC_AUDIO_REFRESH, L"Refresh apps"},
@@ -156,6 +176,7 @@ void ApplyLanguage(HWND window, HostController& controller) {
     SendDlgItemMessageW(window, IDC_LANGUAGE, CB_SETCURSEL,
                         language == UiLanguage::SimplifiedChinese ? 1 : 0, 0);
     PopulateAudioControls(window, controller);
+    PopulateWindowSizes(window, controller);
     LayoutControls(window);
 }
 
@@ -229,11 +250,11 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
             reinterpret_cast<HMENU>(IDC_COPY_ERROR), instance, nullptr);
         SendMessageW(copyError, WM_SETFONT,
                      reinterpret_cast<WPARAM>(font), TRUE);
-        HWND matchGameSize = CreateWindowExW(
-            0, L"BUTTON", L"Match game size", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-            18, 184, 198, 34, window,
-            reinterpret_cast<HMENU>(IDC_MATCH_GAME_SIZE), instance, nullptr);
-        SendMessageW(matchGameSize, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        HWND windowSize = CreateWindowExW(
+            0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
+            18, 184, 198, 170, window,
+            reinterpret_cast<HMENU>(IDC_WINDOW_SIZE), instance, nullptr);
+        SendMessageW(windowSize, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         HWND automaticCapture = CreateWindowExW(
             0, L"STATIC", kAutomaticCaptureText, WS_CHILD | WS_VISIBLE,
             18, 196, 644, 48, window,
@@ -319,8 +340,13 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
         if (LOWORD(wParam) == IDC_END) {
             controller->EndCapture();
         }
-        if (LOWORD(wParam) == IDC_MATCH_GAME_SIZE) {
-            controller->MatchGameSize();
+        if (LOWORD(wParam) == IDC_WINDOW_SIZE && HIWORD(wParam) == CBN_SELCHANGE) {
+            const LRESULT selection = SendDlgItemMessageW(
+                window, IDC_WINDOW_SIZE, CB_GETCURSEL, 0, 0);
+            if (selection >= 0 && selection <= static_cast<LRESULT>(PreviewWindowSize::Custom)) {
+                controller->SetWindowSize(static_cast<PreviewWindowSize>(selection));
+            }
+            UpdateWindowSizeOption(window, *controller);
         }
         if (LOWORD(wParam) == IDC_COPY_ERROR &&
             HIWORD(wParam) == BN_CLICKED) {
@@ -388,6 +414,7 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
     case WM_TIMER:
         if (controller && wParam == STATUS_TIMER) {
             controller->Tick();
+            UpdateWindowSizeOption(window, *controller);
             UpdateAudioOptions(window, *controller);
         }
         return 0;

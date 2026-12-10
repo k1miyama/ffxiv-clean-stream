@@ -202,6 +202,9 @@ LRESULT CALLBACK PreviewWindowProc(HWND window, UINT message, WPARAM wParam,
     }
     case WM_SIZE:
         LayoutPreviewSurface(window);
+        if (controller && wParam != SIZE_MINIMIZED) {
+            controller->OnPreviewWindowResized(window, LOWORD(lParam), HIWORD(lParam));
+        }
         return 0;
     case WM_GETMINMAXINFO: {
         // The share source may be larger than this monitor's work area.

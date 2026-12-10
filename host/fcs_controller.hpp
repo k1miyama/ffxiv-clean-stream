@@ -14,6 +14,8 @@ namespace fcs::host {
 
 using ClipboardWriter = bool (*)(HWND owner, const wchar_t* text);
 
+enum class PreviewWindowSize { MatchGame, FullHd, Hd, Custom };
+
 class HostController final {
 public:
     explicit HostController(HINSTANCE instance);
@@ -34,6 +36,7 @@ public:
     bool AudioSetupRequired() const { return audioSetupRequired_; }
     void OpenAudioSetup();
     void OnPreviewWindowDestroyed(HWND window);
+    void OnPreviewWindowResized(HWND window, UINT width, UINT height);
 
     void StartCapture();
     void PauseCapture();
@@ -42,7 +45,8 @@ public:
     void SetLanguage(UiLanguage language);
     UiLanguage Language() const { return language_; }
     void Tick();
-    void MatchGameSize();
+    bool SetWindowSize(PreviewWindowSize size);
+    PreviewWindowSize WindowSize() const { return windowSize_; }
     HANDLE FrameEvent() const;
     bool HasPendingGpuWork() const {
         const FcsIpcV1* ipc = session_.Data();
@@ -66,6 +70,7 @@ private:
     void CloseSession();
     void ClosePreviewWindow();
     bool EnsurePreviewWindow();
+    bool ApplyWindowSize();
     void SetEndedStatus();
     void UpdateStatus();
     void RestartAudio();
@@ -97,6 +102,10 @@ private:
     UINT64 lastStatusUpdate_ = 0;
     UINT nativeWidth_ = 0;
     UINT nativeHeight_ = 0;
+    PreviewWindowSize windowSize_ = PreviewWindowSize::MatchGame;
+    UINT windowWidth_ = 1280;
+    UINT windowHeight_ = 720;
+    bool applyingWindowSize_ = false;
     HWND previewDestructionInProgress_ = nullptr;
     bool shuttingDown_ = false;
 };

@@ -288,14 +288,43 @@ bool DispatchControlNotification(HWND control, HWND child,
     return true;
 }
 
+bool SelectWindowSize(HWND control, int index) {
+    HWND combo = GetDlgItem(control, 1012);
+    return combo && SendMessageW(combo, CB_GETCOUNT, 0, 0) == 4 &&
+           SendMessageW(combo, CB_SETCURSEL, index, 0) == index &&
+           DispatchControlNotification(control, combo, CBN_SELCHANGE) &&
+           SendMessageW(combo, CB_GETCURSEL, 0, 0) == index;
+}
+
+bool ExpectWindowSizeOptions(HWND control, fcs::host::UiLanguage language,
+                             LRESULT selected) {
+    const wchar_t* labels[] = {
+        L"Window: Match game", L"Window: 1920 × 1080",
+        L"Window: 1280 × 720", L"Window: Custom",
+    };
+    HWND combo = GetDlgItem(control, 1012);
+    if (!combo || SendMessageW(combo, CB_GETCOUNT, 0, 0) !=
+            static_cast<LRESULT>(_countof(labels)) ||
+        SendMessageW(combo, CB_GETCURSEL, 0, 0) != selected) return false;
+    for (UINT index = 0; index < _countof(labels); ++index) {
+        wchar_t actual[128]{};
+        if (SendMessageW(combo, CB_GETLBTEXT, index,
+                reinterpret_cast<LPARAM>(actual)) == CB_ERR ||
+            wcscmp(actual, fcs::host::UiText(language, labels[index])) != 0) return false;
+    }
+    return true;
+}
+
 bool SwitchLanguage(HWND control, fcs::host::HostController& controller,
                      fcs::host::UiLanguage language) {
     using namespace fcs::host;
+    SendMessageW(control, WM_TIMER, 1, 0);
     HWND combo = GetDlgItem(control, 1008);
     const HWND preview = controller.PreviewWindow();
     RECT before{}, after{};
     if (preview) GetClientRect(preview, &before);
     const LONG finds = g_findTargetCalls, injections = g_injectCalls;
+    const LRESULT windowSize = SendDlgItemMessageW(control, 1012, CB_GETCURSEL, 0, 0);
     const int index = language == UiLanguage::SimplifiedChinese ? 1 : 0;
     if (!combo || SendMessageW(combo, CB_GETCOUNT, 0, 0) != 2 ||
         SendMessageW(combo, CB_SETCURSEL, index, 0) != index ||
@@ -304,7 +333,7 @@ bool SwitchLanguage(HWND control, fcs::host::HostController& controller,
         !ExpectText(GetDlgItem(control, 1001), UiText(language, L"Start / Resume")) ||
         !ExpectText(GetDlgItem(control, 1002), UiText(language, L"Pause capture")) ||
         !ExpectText(GetDlgItem(control, 1005), UiText(language, L"End stream")) ||
-        !ExpectText(GetDlgItem(control, 1012), UiText(language, L"Match game size")) ||
+        !ExpectWindowSizeOptions(control, language, windowSize) ||
         !ExpectText(GetDlgItem(control, 1020), UiText(language, L"Mute local preview")) ||
         !ExpectText(GetDlgItem(control, 1021), UiText(language, L"Set up stream audio")) ||
         !ExpectText(control, UiText(language, kControlTitle)) ||
@@ -650,7 +679,7 @@ int main() {
     HWND copyErrorButton = control
         ? FindChildByText(control, L"BUTTON", L"Copy error")
         : nullptr;
-    HWND matchGameSizeButton = control ? GetDlgItem(control, 1012) : nullptr;
+    HWND windowSizeCombo = control ? GetDlgItem(control, 1012) : nullptr;
     HWND statusLabel = control ? GetDlgItem(control, 1004) : nullptr;
     HANDLE captureMapping = nullptr;
     FcsIpcV1* captureIpc = nullptr;
@@ -659,7 +688,8 @@ int main() {
     if (!ExpectHidden(control, L"control window") ||
         !ExpectHidden(preview, L"initial preview") ||
         !ExpectHidden(g_dummyTarget, L"dummy target") || !startButton ||
-        !endButton || !copyErrorButton || !matchGameSizeButton || !statusLabel ||
+        !endButton || !copyErrorButton || !windowSizeCombo || !statusLabel ||
+        !ExpectWindowSizeOptions(control, UiLanguage::English, 0) ||
         GetDlgItem(control, 1003) || GetDlgItem(control, 1006) ||
         !(GetWindowLongPtrW(statusLabel, GWL_STYLE) & ES_READONLY) ||
         !ExpectResizable(control, L"control window") ||
@@ -787,6 +817,13 @@ int main() {
     // Establish a real CaptureSession against this test process and its
     // private dummy HWND. Injection is stubbed to succeed without loading a
     // module or touching another process.
+    if (!SelectWindowSize(control, 1) ||
+        !ExpectClientSize(preview, 1920, 1080, L"preset selected before capture") ||
+        !ExpectHidden(preview, L"preset before capture") ||
+        g_findTargetCalls || g_injectCalls) {
+        wprintf(L"FAIL: selecting a display preset attached to the game\n");
+        passed = false;
+    }
     if (!DispatchControlNotification(control, startButton, BN_CLICKED) ||
         g_findTargetCalls != 1 || g_injectCalls != 1 ||
         !OpenCaptureIpc(captureMapping, captureIpc) ||
@@ -807,6 +844,28 @@ int main() {
     // Native metadata changes size the first preview and follow a game
     // resolution change. Resizing the preview afterward must stay independent
     // until the user chooses Match game size or the game changes resolution.
+    // With explicit window-size selection, only Match game mode follows later
+    // metadata; preset and Custom display dimensions remain independent.
+    PublishNativeMetadata(captureIpc, 2560, 1440);
+    controller.Tick();
+    if (!ExpectClientSize(preview, 1920, 1080, L"preset survives first native metadata") ||
+        !SelectWindowSize(control, 2) ||
+        !ExpectClientSize(preview, 1280, 720, L"720p display with native capture") ||
+        !captureIpc || captureIpc->width != 2560 || captureIpc->height != 1440 ||
+        !ExpectCaptureControl(captureIpc, 0, false, L"display preset selection") ||
+        !SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese) ||
+        !SwitchLanguage(control, controller, UiLanguage::English) ||
+        !ExpectWindowSizeOptions(control, UiLanguage::English, 2)) {
+        wprintf(L"FAIL: display preset changed native capture or language state\n");
+        passed = false;
+    }
+    PublishNativeMetadata(captureIpc, 2048, 1536);
+    controller.Tick();
+    RECT fourThreeSurface{};
+    if (!ExpectClientSize(preview, 1280, 720, L"preset survives changed game resolution") ||
+        !GetClientRect(fcs::host::PreviewSurfaceWindow(preview), &fourThreeSurface) ||
+        fourThreeSurface.right != 960 || fourThreeSurface.bottom != 720 ||
+        !SelectWindowSize(control, 0)) passed = false;
     PublishNativeMetadata(captureIpc, 1920, 1080);
     controller.Tick();
     if (!ExpectClientSize(preview, 1920, 1080, L"first native game size") ||
@@ -816,12 +875,14 @@ int main() {
     }
     if (!fcs::host::ResizePreviewWindowClient(preview, 913, 577)) passed = false;
     controller.Tick();
+    SendMessageW(control, WM_TIMER, 1, 0);
     if (!ExpectClientSize(preview, 913, 577, L"user resize with stable native metadata")) {
         passed = false;
     }
     PublishNativeMetadata(captureIpc, 2560, 1440);
     controller.Tick();
-    if (!ExpectClientSize(preview, 2560, 1440, L"game changes to 2560x1440") ||
+    if (!ExpectClientSize(preview, 913, 577, L"Custom survives game resolution change") ||
+        !ExpectWindowSizeOptions(control, UiLanguage::English, 3) ||
         !fcs::host::ResizePreviewWindowClient(preview, 1000, 1000) ||
         !ExpectClientSize(preview, 1000, 1000, L"square preview resize")) {
         passed = false;
@@ -836,8 +897,8 @@ int main() {
         wprintf(L"FAIL: resized preview surface did not preserve native aspect ratio\n");
         passed = false;
     }
-    if (!DispatchControlNotification(control, matchGameSizeButton, BN_CLICKED) ||
-        !ExpectClientSize(preview, 2560, 1440, L"Match game size button") ||
+    if (!SelectWindowSize(control, 0) ||
+        !ExpectClientSize(preview, 2560, 1440, L"Match game size selection") ||
         !ExpectHidden(preview, L"matched native preview") ||
         g_findTargetCalls != 1 || g_injectCalls != 1 ||
         !ExpectCaptureControl(captureIpc, 0, false, L"native preview sizing")) {
@@ -1114,14 +1175,21 @@ int main() {
 
     // Resume the retained session at the last native game size. Discovery and
     // injection must not run a second time.
+    // An ended stream can now retain a selected display preset instead of its
+    // native size without recreating the window until Start is requested.
+    if (!SelectWindowSize(control, 1) || controller.HasPreviewWindow() ||
+        !ExpectCaptureControl(captureIpc, 1, false, L"preset selected after End")) {
+        wprintf(L"FAIL: selecting an ended display preset restarted capture\n");
+        passed = false;
+    }
     if (!DispatchControlNotification(control, startButton, BN_CLICKED)) {
         wprintf(L"FAIL: retained-session Start dispatch failed\n");
         passed = false;
     }
     HWND resumedPreview = controller.PreviewWindow();
     if (!controller.HasPreviewWindow() || !resumedPreview ||
-         !ExpectClientSize(resumedPreview, 2560, 1440,
-                           L"resumed native game size") ||
+         !ExpectClientSize(resumedPreview, 1920, 1080,
+                           L"resumed display preset") ||
          !ExpectHidden(resumedPreview, L"resumed preview") ||
          !ExpectPerMonitorV2(resumedPreview, L"resumed preview") ||
         g_findTargetCalls != 1 || g_injectCalls != 1 ||
@@ -1138,6 +1206,7 @@ int main() {
     }
     controller.Tick();
     if (!ExpectAudioInputs(true, true, L"audio before preview X")) passed = false;
+    if (!fcs::host::ResizePreviewWindowClient(resumedPreview, 913, 577)) passed = false;
 
     // A synchronous WM_CLOSE is the preview title-bar X path. It must route
     // through EndCapture without destroying the hidden controls window.
@@ -1162,6 +1231,8 @@ int main() {
     HWND unexpectedlyDestroyedPreview = controller.PreviewWindow();
     if (!ExpectHidden(unexpectedlyDestroyedPreview,
                       L"preview before direct destruction") ||
+        !ExpectClientSize(unexpectedlyDestroyedPreview, 913, 577,
+                          L"Custom size retained after preview X") ||
         !ExpectCaptureControl(captureIpc, 0, true,
                               L"resume after preview X")) {
         passed = false;
@@ -1252,6 +1323,6 @@ int main() {
     if (!passed) return 1;
     wprintf(L"PASS: hidden UI dispatch, English/Simplified Chinese switching, "
             L"language persistence, diagnostics, text layout, Copy error, preview X, "
-            L"retained resume, DPI, native resizing, and multiselect app audio lifecycle\n");
+            L"retained resume, DPI, independent display presets, native resizing, and multiselect app audio lifecycle\n");
     return 0;
 }

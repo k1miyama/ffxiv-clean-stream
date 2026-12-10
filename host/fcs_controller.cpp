@@ -50,17 +50,63 @@ bool HostController::HasPreviewWindow() const {
     return previewWindow_ && IsWindow(previewWindow_);
 }
 
-void HostController::MatchGameSize() {
-    if (!HasPreviewWindow()) return;
+bool HostController::SetWindowSize(PreviewWindowSize size) {
+    if (shuttingDown_) return false;
     StableMetadata metadata{};
     if (session_.ReadStableMetadata(metadata)) {
         nativeWidth_ = metadata.width;
         nativeHeight_ = metadata.height;
     }
-    if (nativeWidth_ && nativeHeight_) {
+    if (HasPreviewWindow() && nativeWidth_ && nativeHeight_) {
         SetPreviewNativeSize(previewWindow_, nativeWidth_, nativeHeight_);
-        ResizePreviewWindowClient(previewWindow_, nativeWidth_, nativeHeight_);
     }
+    const PreviewWindowSize previous = windowSize_;
+    windowSize_ = size;
+    if (ApplyWindowSize()) return true;
+    windowSize_ = previous;
+    SetStatus(L"The preview window could not be resized.", StatusSeverity::Error);
+    return false;
+}
+
+bool HostController::ApplyWindowSize() {
+    if (!HasPreviewWindow()) return true;
+    UINT width = windowWidth_, height = windowHeight_;
+    switch (windowSize_) {
+    case PreviewWindowSize::MatchGame:
+        if (nativeWidth_ && nativeHeight_) {
+            width = nativeWidth_;
+            height = nativeHeight_;
+        }
+        break;
+    case PreviewWindowSize::FullHd:
+        width = 1920;
+        height = 1080;
+        break;
+    case PreviewWindowSize::Hd:
+        width = 1280;
+        height = 720;
+        break;
+    case PreviewWindowSize::Custom:
+        break;
+    }
+    // SetWindowPos/restore sends WM_SIZE synchronously. Only user resizes
+    // should switch to Custom; applying a preset must retain its selection.
+    applyingWindowSize_ = true;
+    const bool resized = ResizePreviewWindowClient(previewWindow_, width, height);
+    applyingWindowSize_ = false;
+    if (resized) {
+        windowWidth_ = width;
+        windowHeight_ = height;
+    }
+    return resized;
+}
+
+void HostController::OnPreviewWindowResized(HWND window, UINT width, UINT height) {
+    if (window != previewWindow_ || applyingWindowSize_ || !width || !height ||
+        (width == windowWidth_ && height == windowHeight_)) return;
+    windowWidth_ = width;
+    windowHeight_ = height;
+    windowSize_ = PreviewWindowSize::Custom;
 }
 
 HANDLE HostController::FrameEvent() const {
@@ -179,9 +225,8 @@ bool HostController::EnsurePreviewWindow() {
     BindPreviewWindow(window);
     if (nativeWidth_ && nativeHeight_) {
         SetPreviewNativeSize(window, nativeWidth_, nativeHeight_);
-        ResizePreviewWindowClient(window, nativeWidth_, nativeHeight_);
     }
-    return true;
+    return ApplyWindowSize();
 }
 
 void HostController::StartCapture() {
@@ -363,7 +408,9 @@ void HostController::Tick() {
         nativeWidth_ = metadata.width;
         nativeHeight_ = metadata.height;
         SetPreviewNativeSize(previewWindow_, nativeWidth_, nativeHeight_);
-        ResizePreviewWindowClient(previewWindow_, nativeWidth_, nativeHeight_);
+        if (windowSize_ == PreviewWindowSize::MatchGame && !ApplyWindowSize()) {
+            SetStatus(L"The preview window could not be resized.", StatusSeverity::Error);
+        }
     }
     preview_.ServiceHostResourceRequest(session_, StatusReporter());
     preview_.ConsumeFrames(session_, StatusReporter());
