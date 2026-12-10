@@ -16,7 +16,7 @@ constexpr Translation kTranslations[] = {
     {kIntroText,
      L"1. 打开 FFXIV，等游戏里的悬浮界面出现。\r\n"
      L"2. 点击“开始 / 继续”。\r\n"
-     L"3. 在 Discord 中共享“FFXIV Clean Stream”窗口。"},
+     L"3. 共享或录制“FFXIV Clean Stream”窗口。"},
     {kAutomaticCaptureText,
      L"画质保持和游戏一样，帧率自动跟随游戏。\r\n"
      L"调整窗口大小不会改变游戏画面的原始分辨率。"},
@@ -89,10 +89,10 @@ constexpr Translation kTranslations[] = {
     {L"The preview could not open this GPU format after three attempts. "
      L"Click Start / Resume to try again.",
      L"暂时无法显示游戏画面。请点击“开始 / 继续”重试。"},
-    {L"Ready. Share the window named ‘FFXIV Clean Stream’ in Discord.\r\n\r\n"
+    {L"Ready. Share or record the window named ‘FFXIV Clean Stream’.\r\n\r\n"
      L"Clean frames: %lld    Busy frames dropped: %lld\r\n"
      L"Worst measured copy-submit CPU time: %.1f microseconds\r\n\r\n%s",
-     L"已就绪。请在 Discord 中共享“FFXIV Clean Stream”窗口。\r\n\r\n"
+     L"已就绪。请共享或录制“FFXIV Clean Stream”窗口。\r\n\r\n"
      L"已获取画面：%lld 帧    忙碌时跳过：%lld 帧\r\n"
      L"画面处理最长耗时：%.1f 微秒\r\n\r\n%s"},
     {L"Preparing a compatibility GPU frame ring outside FFXIV...\r\n\r\n%s",

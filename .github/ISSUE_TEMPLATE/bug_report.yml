@@ -57,7 +57,7 @@ body:
         - label: I started FFXIV in DirectX 11 mode.
         - label: I loaded my overlays and waited until they were visible.
         - label: If access was denied, I reopened FFXIV Clean Stream using Run as administrator.
-        - label: In Discord, I selected the window named "FFXIV Clean Stream", not FFXIV, the whole screen, or the controls window.
+        - label: In my sharing or recording app, I selected the window named "FFXIV Clean Stream", not FFXIV, the whole screen, or the controls window.
 
   - type: textarea
     id: error_text

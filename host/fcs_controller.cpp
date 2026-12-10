@@ -356,7 +356,7 @@ void HostController::UpdateStatus() {
         if (state == FCS_STATE_STREAMING) {
             swprintf_s(
                 text[index], _countof(text[index]), UiText(language,
-                L"Ready. Share the window named ‘FFXIV Clean Stream’ in Discord.\r\n\r\n"
+                L"Ready. Share or record the window named ‘FFXIV Clean Stream’.\r\n\r\n"
                 L"Clean frames: %lld    Busy frames dropped: %lld\r\n"
                 L"Worst measured copy-submit CPU time: %.1f microseconds\r\n\r\n%s"),
                 copies, dropped, maxMicros, diagnostic);

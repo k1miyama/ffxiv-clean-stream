@@ -24,7 +24,7 @@ inline constexpr wchar_t kControlTitle[] =
 inline constexpr wchar_t kIntroText[] =
     L"1. Open FFXIV and wait for your overlay to appear.\r\n"
     L"2. Click Start / Resume.\r\n"
-    L"3. In Discord, share ‘FFXIV Clean Stream’ — not FFXIV.";
+    L"3. Share or record the ‘FFXIV Clean Stream’ window.";
 inline constexpr wchar_t kAutomaticCaptureText[] =
     L"Native resolution; frame rate follows the game.\r\n"
     L"Window size changes only the preview's display size.";
