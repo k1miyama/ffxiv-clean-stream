@@ -4,6 +4,8 @@
 
 Share a separate FFXIV preview in Discord while keeping overlays visible in your own game window.
 
+![FFXIV Clean Stream controls in English](assets/screenshots/controls-en.png)
+
 ## Start sharing
 
 1. Extract the download. Keep `FfxivCleanStream.exe` and `FfxivCleanStreamHook64.dll` together.

@@ -4,6 +4,8 @@
 
 在 Discord 中共享一个单独的 FFXIV 预览窗口，同时保留你自己游戏里的悬浮界面。
 
+![FFXIV Clean Stream 简体中文控制面板](assets/screenshots/controls-zh-CN.png)
+
 ## 开始共享
 
 1. 解压下载的文件。把 `FfxivCleanStream.exe` 和 `FfxivCleanStreamHook64.dll` 放在同一个文件夹里。
