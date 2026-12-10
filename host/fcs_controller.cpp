@@ -25,7 +25,7 @@ HostController::~HostController() {
 
 void HostController::BindPreviewWindow(HWND window) {
     previewWindow_ = window;
-    preview_.SetOutputWindow(window);
+    preview_.SetOutputWindow(PreviewSurfaceWindow(window));
 }
 
 void HostController::OnPreviewWindowDestroyed(HWND window) {
@@ -40,7 +40,8 @@ void HostController::OnPreviewWindowDestroyed(HWND window) {
     }
     if (!expected) {
         session_.RequestStop();
-        statusTicks_ = 0;
+        StopAudio();
+        lastStatusUpdate_ = 0;
         SetEndedStatus();
     }
 }
@@ -49,18 +50,73 @@ bool HostController::HasPreviewWindow() const {
     return previewWindow_ && IsWindow(previewWindow_);
 }
 
-void HostController::SetStreamResolution(StreamResolution resolution) {
-    if (!IsSupportedStreamResolution(resolution)) return;
-    streamResolution_ = resolution;
-    if (HasPreviewWindow()) {
-        ResizePreviewWindowClient(previewWindow_, streamResolution_);
+bool HostController::SetWindowSize(PreviewWindowSize size) {
+    if (shuttingDown_) return false;
+    StableMetadata metadata{};
+    if (session_.ReadStableMetadata(metadata)) {
+        nativeWidth_ = metadata.width;
+        nativeHeight_ = metadata.height;
     }
+    if (HasPreviewWindow() && nativeWidth_ && nativeHeight_) {
+        SetPreviewNativeSize(previewWindow_, nativeWidth_, nativeHeight_);
+    }
+    const PreviewWindowSize previous = windowSize_;
+    windowSize_ = size;
+    if (ApplyWindowSize()) return true;
+    windowSize_ = previous;
+    SetStatus(L"The preview window could not be resized.", StatusSeverity::Error);
+    return false;
 }
 
-void HostController::BindControls(HWND statusLabel, HWND fpsCombo,
-                                  HWND copyErrorButton) {
+bool HostController::ApplyWindowSize() {
+    if (!HasPreviewWindow()) return true;
+    UINT width = windowWidth_, height = windowHeight_;
+    switch (windowSize_) {
+    case PreviewWindowSize::MatchGame:
+        if (nativeWidth_ && nativeHeight_) {
+            width = nativeWidth_;
+            height = nativeHeight_;
+        }
+        break;
+    case PreviewWindowSize::FullHd:
+        width = 1920;
+        height = 1080;
+        break;
+    case PreviewWindowSize::Hd:
+        width = 1280;
+        height = 720;
+        break;
+    case PreviewWindowSize::Custom:
+        break;
+    }
+    // SetWindowPos/restore sends WM_SIZE synchronously. Only user resizes
+    // should switch to Custom; applying a preset must retain its selection.
+    applyingWindowSize_ = true;
+    const bool resized = ResizePreviewWindowClient(previewWindow_, width, height);
+    applyingWindowSize_ = false;
+    if (resized) {
+        windowWidth_ = width;
+        windowHeight_ = height;
+    }
+    return resized;
+}
+
+void HostController::OnPreviewWindowResized(HWND window, UINT width, UINT height) {
+    if (window != previewWindow_ || applyingWindowSize_ || !width || !height ||
+        (width == windowWidth_ && height == windowHeight_)) return;
+    windowWidth_ = width;
+    windowHeight_ = height;
+    windowSize_ = PreviewWindowSize::Custom;
+}
+
+HANDLE HostController::FrameEvent() const {
+    const FcsIpcV1* ipc = session_.Data();
+    return HasPreviewWindow() && ipc && !ipc->stopRequested
+        ? session_.FrameEvent() : nullptr;
+}
+
+void HostController::BindControls(HWND statusLabel, HWND copyErrorButton) {
     statusLabel_ = statusLabel;
-    fpsCombo_ = fpsCombo;
     copyErrorButton_ = copyErrorButton;
     SetStatus(kInitialStatus);
 }
@@ -93,6 +149,7 @@ void HostController::SetLanguage(UiLanguage language) {
     if (language != UiLanguage::English &&
         language != UiLanguage::SimplifiedChinese) return;
     language_ = language;
+    UpdateAudioStatus();
     RefreshStatusText();
     if (HasPreviewWindow() && !HasPreviewDevice()) {
         InvalidateRect(previewWindow_, nullptr, FALSE);
@@ -102,10 +159,12 @@ void HostController::SetLanguage(UiLanguage language) {
 void HostController::RefreshStatusText() {
     const wchar_t* text = language_ == UiLanguage::SimplifiedChinese
         ? statusChinese_ : statusEnglish_;
-    const bool isError = statusSeverity_ == StatusSeverity::Error;
+    const bool videoError = statusSeverity_ == StatusSeverity::Error;
+    const bool isError = videoError || audioErrorText_[0];
     if (isError) {
         wcsncpy_s(copyableError_,
-                  sizeof(copyableError_) / sizeof(copyableError_[0]), text,
+                  sizeof(copyableError_) / sizeof(copyableError_[0]),
+                  videoError ? text : audioErrorText_,
                   _TRUNCATE);
     } else {
         copyableError_[0] = L'\0';
@@ -130,16 +189,8 @@ void HostController::CopyErrorToClipboard() {
                    UiText(language_, copied ? L"Copied!" : L"Copy failed"));
 }
 
-LONG HostController::SelectedFps() const {
-    LONG fps = 30;
-    const LRESULT selection =
-        SendMessageW(fpsCombo_, CB_GETCURSEL, 0, 0);
-    if (selection == 1) fps = 60;
-    if (selection == 2) fps = 15;
-    return fps;
-}
-
 void HostController::CloseSession() {
+    StopAudio();
     session_.RequestStop();
     preview_.Reset();
     session_.Close();
@@ -169,10 +220,13 @@ bool HostController::EnsurePreviewWindow() {
     preview_.SetOutputWindow(nullptr);
     previewWindow_ = nullptr;
     HWND window =
-        CreatePreviewWindow(instance_, *this, streamResolution_);
+        CreatePreviewWindow(instance_, *this);
     if (!window) return false;
     BindPreviewWindow(window);
-    return true;
+    if (nativeWidth_ && nativeHeight_) {
+        SetPreviewNativeSize(window, nativeWidth_, nativeHeight_);
+    }
+    return ApplyWindowSize();
 }
 
 void HostController::StartCapture() {
@@ -183,7 +237,6 @@ void HostController::StartCapture() {
         return;
     }
     preview_.ResetFailureCount();
-    const LONG fps = SelectedFps();
 
     FcsIpcV1* ipc = session_.Data();
     if (ipc && session_.TargetPid()) {
@@ -197,7 +250,10 @@ void HostController::StartCapture() {
                     L"then click Start / Resume.", StatusSeverity::Error);
                 return;
             }
-            session_.Resume(fps);
+            session_.Resume();
+            audioRequested_ = true;
+            audioStarted_ = false;
+            audioConfigError_ = S_OK;
             SetStatus(L"Resuming clean capture...");
             return;
         }
@@ -214,7 +270,7 @@ void HostController::StartCapture() {
             StatusSeverity::Error);
         return;
     }
-    if (!session_.Create(target.pid, target.window, fps)) {
+    if (!session_.Create(target.pid, target.window)) {
         SetStatus(L"The private capture session could not be created.",
                   StatusSeverity::Error);
         CloseSession();
@@ -226,7 +282,12 @@ void HostController::StartCapture() {
     if (!InjectHook(target.pid, error, 256)) {
         SetStatus(error, StatusSeverity::Error);
         CloseSession();
+    } else {
+        audioRequested_ = true;
+        audioStarted_ = false;
+        audioConfigError_ = S_OK;
     }
+    UpdateAudioStatus();
 }
 
 void HostController::PauseCapture() {
@@ -237,6 +298,7 @@ void HostController::PauseCapture() {
         return;
     }
     if (session_.Pause()) {
+        StopAudio();
         SetStatus(
             L"GPU frame copies are paused. Click Start / Resume to resume.");
     }
@@ -245,8 +307,9 @@ void HostController::PauseCapture() {
 void HostController::EndCapture() {
     if (shuttingDown_) return;
     session_.RequestStop();
+    StopAudio();
     ClosePreviewWindow();
-    statusTicks_ = 0;
+    lastStatusUpdate_ = 0;
     if (!shuttingDown_) SetEndedStatus();
 }
 
@@ -267,7 +330,7 @@ void HostController::UpdateStatus() {
     if (preview_.FailureCount() >= 3) {
         SetStatus(
             L"The preview could not open this GPU format after three attempts. "
-            L"Choose 30 FPS and click Start / Resume to try again.",
+            L"Click Start / Resume to try again.",
             StatusSeverity::Error);
         return;
     }
@@ -325,11 +388,34 @@ void HostController::UpdateStatus() {
 }
 
 void HostController::Tick() {
-    if (shuttingDown_ || !HasPreviewWindow()) return;
+    if (shuttingDown_) return;
+    const UINT64 now = GetTickCount64();
+    FcsIpcV1* ipc = session_.Data();
+    if (audioRequested_ && ipc &&
+        (ipc->state == FCS_STATE_ERROR || ipc->state == FCS_STATE_HOOK_ORDER_LOST)) {
+        StopAudio();
+    }
+    if (audioRequested_ && !audioStarted_ && ipc &&
+        ipc->state == FCS_STATE_STREAMING && !ipc->stopRequested) RestartAudio();
+    if (!lastAudioStatusUpdate_ || now - lastAudioStatusUpdate_ >= 500) {
+        lastAudioStatusUpdate_ = now;
+        UpdateAudioStatus();
+    }
+    if (!HasPreviewWindow()) return;
+    StableMetadata metadata{};
+    if (session_.ReadStableMetadata(metadata) &&
+        (metadata.width != nativeWidth_ || metadata.height != nativeHeight_)) {
+        nativeWidth_ = metadata.width;
+        nativeHeight_ = metadata.height;
+        SetPreviewNativeSize(previewWindow_, nativeWidth_, nativeHeight_);
+        if (windowSize_ == PreviewWindowSize::MatchGame && !ApplyWindowSize()) {
+            SetStatus(L"The preview window could not be resized.", StatusSeverity::Error);
+        }
+    }
     preview_.ServiceHostResourceRequest(session_, StatusReporter());
     preview_.ConsumeFrames(session_, StatusReporter());
-    if (++statusTicks_ >= 30) {
-        statusTicks_ = 0;
+    if (!lastStatusUpdate_ || now - lastStatusUpdate_ >= 500) {
+        lastStatusUpdate_ = now;
         UpdateStatus();
     }
 }

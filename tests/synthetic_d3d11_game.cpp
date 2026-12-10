@@ -9,6 +9,7 @@
 
 #include "MinHook.h"
 #include "e2e_test_protocol.h"
+#include "capture_scene_pattern.hpp"
 
 namespace {
 
@@ -18,6 +19,8 @@ constexpr UINT kWidth = 96;
 constexpr UINT kHeight = 64;
 constexpr UINT kResizedWidth = 128;
 constexpr UINT kResizedHeight = 80;
+constexpr UINT kNativeWidth = 2560;
+constexpr UINT kNativeHeight = 1440;
 constexpr UINT kMarkerSize = 16;
 constexpr UINT kHudX = 8;
 constexpr UINT kHudY = 8;
@@ -140,6 +143,35 @@ ID3D11Texture2D* CreateSolidMarker(ID3D11Device* device, uint32_t rgba) {
     return texture;
 }
 
+ID3D11Texture2D* CreateNativeScene(ID3D11Device* device, UINT width, UINT height) {
+    const size_t byteCount = static_cast<size_t>(width) * height * sizeof(uint32_t);
+    auto* pixels = static_cast<uint32_t*>(HeapAlloc(GetProcessHeap(), 0, byteCount));
+    if (!pixels) return nullptr;
+    for (UINT y = 0; y < height; ++y) {
+        for (UINT x = 0; x < width; ++x) {
+            pixels[static_cast<size_t>(y) * width + x] =
+                FcsTestScenePixel(x, y, width, height);
+        }
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA initial{};
+    initial.pSysMem = pixels;
+    initial.SysMemPitch = width * sizeof(uint32_t);
+    ID3D11Texture2D* texture = nullptr;
+    const HRESULT hr = device->CreateTexture2D(&desc, &initial, &texture);
+    HeapFree(GetProcessHeap(), 0, pixels);
+    if (FAILED(hr)) return nullptr;
+    return texture;
+}
+
 } // namespace
 
 int main() {
@@ -206,6 +238,7 @@ int main() {
     ID3D11Texture2D* backBuffer = nullptr;
     ID3D11RenderTargetView* backBufferRtv = nullptr;
     ID3D11Texture2D* greenMarker = nullptr;
+    ID3D11Texture2D* nativeScene = nullptr;
     D3D_FEATURE_LEVEL featureLevel{};
     HRESULT hr = D3D11CreateDeviceAndSwapChain(
         nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -221,8 +254,9 @@ int main() {
                          reinterpret_cast<void**>(&backBuffer));
     if (SUCCEEDED(hr)) hr = device->CreateRenderTargetView(backBuffer, nullptr, &backBufferRtv);
     greenMarker = CreateSolidMarker(device, 0xFF00FF00u); // R=0, G=255, B=0, A=255
+    nativeScene = CreateNativeScene(device, kWidth, kHeight);
     g_redMarker = CreateSolidMarker(device, 0xFF0000FFu); // R=255, G=0, B=0, A=255
-    if (FAILED(hr) || !backBufferRtv || !greenMarker || !g_redMarker) {
+    if (FAILED(hr) || !backBufferRtv || !greenMarker || !g_redMarker || !nativeScene) {
         SetTestError(L"Could not create the synthetic render targets.");
         SetEvent(readyEvent);
         goto cleanup;
@@ -274,10 +308,14 @@ int main() {
             }
             if (!running) break;
 
-            if (InterlockedExchange(&g_testIpc->resizeRequested, 0) != 0) {
+            const LONG resizeRequest = InterlockedExchange(&g_testIpc->resizeRequested, 0);
+            if (resizeRequest != 0) {
+                const UINT resizedWidth = resizeRequest == 2 ? kNativeWidth : kResizedWidth;
+                const UINT resizedHeight = resizeRequest == 2 ? kNativeHeight : kResizedHeight;
                 ReleaseCom(backBufferRtv);
                 ReleaseCom(backBuffer);
-                hr = swap->ResizeBuffers(1, kResizedWidth, kResizedHeight,
+                ReleaseCom(nativeScene);
+                hr = swap->ResizeBuffers(1, resizedWidth, resizedHeight,
                                          DXGI_FORMAT_R8G8B8A8_UNORM, 0);
                 if (SUCCEEDED(hr)) {
                     hr = swap->GetBuffer(0, __uuidof(ID3D11Texture2D),
@@ -285,18 +323,19 @@ int main() {
                 }
                 if (SUCCEEDED(hr)) {
                     hr = device->CreateRenderTargetView(backBuffer, nullptr, &backBufferRtv);
+                    nativeScene = CreateNativeScene(device, resizedWidth, resizedHeight);
                 }
-                if (FAILED(hr) || !backBuffer || !backBufferRtv) {
+                if (FAILED(hr) || !backBuffer || !backBufferRtv || !nativeScene) {
                     SetTestError(L"Synthetic ResizeBuffers failed.");
                     running = false;
                     break;
                 }
-                SetWindowPos(window, nullptr, 0, 0, kResizedWidth, kResizedHeight,
+                SetWindowPos(window, nullptr, 0, 0, resizedWidth, resizedHeight,
                              SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                 InterlockedExchange(&g_testIpc->resizedWidth,
-                                    static_cast<LONG>(kResizedWidth));
+                                    static_cast<LONG>(resizedWidth));
                 InterlockedExchange(&g_testIpc->resizedHeight,
-                                    static_cast<LONG>(kResizedHeight));
+                                    static_cast<LONG>(resizedHeight));
                 InterlockedIncrement(&g_testIpc->resizeCompleted);
             }
 
@@ -310,8 +349,7 @@ int main() {
                 InterlockedExchange(&g_testIpc->lateRehookCompleted, 1);
             }
 
-            const float blue[4] = {0.0f, 0.0f, 1.0f, 1.0f};
-            g_context->ClearRenderTargetView(backBufferRtv, blue);
+            g_context->CopyResource(backBuffer, nativeScene);
             g_context->CopySubresourceRegion(backBuffer, 0, kHudX, kHudY, 0,
                                              greenMarker, 0, nullptr);
             const LONG64 lateRunsBefore = g_testIpc->lateOverlayRuns;
@@ -345,6 +383,7 @@ cleanup:
     // through its trampoline. Process exit safely tears both test hooks down.
     ReleaseCom(g_redMarker);
     ReleaseCom(greenMarker);
+    ReleaseCom(nativeScene);
     ReleaseCom(backBufferRtv);
     ReleaseCom(backBuffer);
     ReleaseCom(g_context);

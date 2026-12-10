@@ -27,11 +27,20 @@ public:
 
     bool HasDevice() const { return device_ != nullptr; }
     LONG FailureCount() const { return viewerFailureCount_; }
+    bool HasPendingGpuWork() const {
+        if (presentPending_) return true;
+        for (UINT slot = 0; slot < FCS_SLOT_COUNT; ++slot) {
+            if (plainAckPending_[slot]) return true;
+        }
+        return false;
+    }
 
     void ServiceHostResourceRequest(CaptureSession& session, StatusSink status);
     void ConsumeFrames(CaptureSession& session, StatusSink status);
 
 private:
+    friend struct PreviewRendererTestAccess;
+
     bool SetupFailed(CaptureSession& session, const StableMetadata& metadata,
                      StatusSink status, const wchar_t* text);
     bool CreateHostOwnedViewer(CaptureSession& session,
@@ -44,6 +53,7 @@ private:
     void RequestResourceRecreate(CaptureSession& session, StatusSink status,
                                  const wchar_t* text);
     bool PollPlainConsumerAcks(CaptureSession& session, StatusSink status);
+    bool PresentPreview(CaptureSession& session, StatusSink status);
 
     HWND outputWindow_ = nullptr;
     ID3D11Device* device_ = nullptr;
@@ -51,6 +61,8 @@ private:
     ID3D11DeviceContext* context_ = nullptr;
     IDXGISwapChain* previewSwap_ = nullptr;
     ID3D11Texture2D* previewBuffer_ = nullptr;
+    UINT presentFlags_ = DXGI_PRESENT_DO_NOT_WAIT;
+    bool presentPending_ = false;
     ID3D11Texture2D* sharedTextures_[FCS_SLOT_COUNT]{};
     IDXGIKeyedMutex* keyedMutexes_[FCS_SLOT_COUNT]{};
     HANDLE sharedNtHandles_[FCS_SLOT_COUNT]{};

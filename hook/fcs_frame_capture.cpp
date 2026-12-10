@@ -98,26 +98,16 @@ PendingFrame TryCopyCleanFrame(IDXGISwapChain* swap) {
 
     LARGE_INTEGER now{};
     QueryPerformanceCounter(&now);
-    // One non-flushing completion poll per Present. This runs before the rate
-    // gate so acknowledgements keep draining even when capture is throttled.
+    // Follow the game's Present cadence. Poll once without flushing, then try
+    // one native-resolution copy; a busy ring drops work instead of making
+    // the game wait for the consumer.
     if (!PollPlainProducerQueries(now)) return result;
-    LONG fps = g_ipcState.ipc->captureFps;
-    if (fps < 10) fps = 30;
-    if (fps > 120) fps = 120;
-    const LONG64 interval = g_captureState.qpcFrequency.QuadPart / fps;
-    if (g_captureState.lastCaptureQpc && now.QuadPart - g_captureState.lastCaptureQpc < interval) {
-        ++g_captureState.rateSkippedCounter;
-        return result;
-    }
-    g_captureState.lastCaptureQpc = now.QuadPart;
     InterlockedExchange64(&g_ipcState.ipc->presentCount, g_captureState.presentCounter);
-    InterlockedExchange64(&g_ipcState.ipc->rateSkipped, g_captureState.rateSkippedCounter);
     const bool coldRecreate = BypassResourceRetryForColdRecreate(
         (g_ipcState.ipc->command & FCS_COMMAND_RECREATE_RESOURCES) != 0,
         g_captureState.device != nullptr);
     if (now.QuadPart < g_captureState.resourceRetryAfterQpc &&
         !coldRecreate) {
-        ++g_captureState.rateSkippedCounter;
         return result;
     }
 

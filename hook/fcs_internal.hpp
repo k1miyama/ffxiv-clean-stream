@@ -100,11 +100,9 @@ struct CaptureRuntimeState {
     IDXGISwapChain* resourceSwap;
     LONG nextSlot;
     LONG64 sequence;
-    LONG64 lastCaptureQpc;
     LONG64 resourceRetryAfterQpc;
     LONG64 nextExternalRecreateQpc;
     LONG64 presentCounter;
-    LONG64 rateSkippedCounter;
     volatile LONG captureGate;
     volatile LONG sourceChanged;
     LARGE_INTEGER qpcFrequency;

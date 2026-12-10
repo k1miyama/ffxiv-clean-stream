@@ -8,11 +8,13 @@
 #include "fcs_preview.hpp"
 #include "fcs_session.hpp"
 #include "fcs_status.hpp"
-#include "fcs_stream_resolution.hpp"
+#include "fcs_audio.hpp"
 
 namespace fcs::host {
 
 using ClipboardWriter = bool (*)(HWND owner, const wchar_t* text);
+
+enum class PreviewWindowSize { MatchGame, FullHd, Hd, Custom };
 
 class HostController final {
 public:
@@ -24,9 +26,17 @@ public:
     HostController& operator=(const HostController&) = delete;
 
     void BindPreviewWindow(HWND window);
-    void BindControls(HWND statusLabel, HWND fpsCombo,
-                      HWND copyErrorButton);
+    void BindControls(HWND statusLabel, HWND copyErrorButton);
+    void BindAudioControls(HWND audioStatusLabel);
+    const AudioAppList& AudioSources() const { return audioSources_; }
+    void RefreshAudioSources();
+    bool SetAudioSourceSelected(UINT index, bool selected);
+    bool LocalPreviewMuted() const;
+    void SetLocalPreviewMuted(bool muted);
+    bool AudioSetupRequired() const { return audioSetupRequired_; }
+    void OpenAudioSetup();
     void OnPreviewWindowDestroyed(HWND window);
+    void OnPreviewWindowResized(HWND window, UINT width, UINT height);
 
     void StartCapture();
     void PauseCapture();
@@ -35,14 +45,18 @@ public:
     void SetLanguage(UiLanguage language);
     UiLanguage Language() const { return language_; }
     void Tick();
+    bool SetWindowSize(PreviewWindowSize size);
+    PreviewWindowSize WindowSize() const { return windowSize_; }
+    HANDLE FrameEvent() const;
+    bool HasPendingGpuWork() const {
+        const FcsIpcV1* ipc = session_.Data();
+        return HasPreviewWindow() && ipc && !ipc->stopRequested &&
+            ipc->state == FCS_STATE_STREAMING && preview_.HasPendingGpuWork();
+    }
     void Shutdown();
 
     HWND PreviewWindow() const { return previewWindow_; }
     bool HasPreviewWindow() const;
-    void SetStreamResolution(StreamResolution resolution);
-    StreamResolution SelectedStreamResolution() const {
-        return streamResolution_;
-    }
     bool HasPreviewDevice() const { return preview_.HasDevice(); }
 
 private:
@@ -56,25 +70,42 @@ private:
     void CloseSession();
     void ClosePreviewWindow();
     bool EnsurePreviewWindow();
+    bool ApplyWindowSize();
     void SetEndedStatus();
     void UpdateStatus();
-    LONG SelectedFps() const;
+    void RestartAudio();
+    void StopAudio();
+    void UpdateAudioStatus();
 
     HINSTANCE instance_ = nullptr;
     ClipboardWriter clipboardWriter_ = nullptr;
     CaptureSession session_;
     PreviewRenderer preview_;
+    AudioMixer audio_;
+    AudioAppList audioSources_{};
+    wchar_t audioErrorText_[512]{};
+    HWND audioStatusLabel_ = nullptr;
+    HRESULT audioConfigError_ = S_OK;
+    HRESULT audioRouteError_ = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    bool audioRequested_ = false;
+    bool audioStarted_ = false;
+    bool audioSetupRequired_ = true;
+    UINT64 lastAudioStatusUpdate_ = 0;
     HWND previewWindow_ = nullptr;
     HWND statusLabel_ = nullptr;
-    HWND fpsCombo_ = nullptr;
     HWND copyErrorButton_ = nullptr;
     wchar_t copyableError_[2048]{};
     wchar_t statusEnglish_[2048]{};
     wchar_t statusChinese_[2048]{};
     StatusSeverity statusSeverity_ = StatusSeverity::Info;
     UiLanguage language_ = UiLanguage::English;
-    StreamResolution streamResolution_ = kDefaultStreamResolution;
-    UINT statusTicks_ = 0;
+    UINT64 lastStatusUpdate_ = 0;
+    UINT nativeWidth_ = 0;
+    UINT nativeHeight_ = 0;
+    PreviewWindowSize windowSize_ = PreviewWindowSize::MatchGame;
+    UINT windowWidth_ = 1280;
+    UINT windowHeight_ = 720;
+    bool applyingWindowSize_ = false;
     HWND previewDestructionInProgress_ = nullptr;
     bool shuttingDown_ = false;
 };

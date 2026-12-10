@@ -4,14 +4,13 @@
 #define NOMINMAX
 #include <windows.h>
 
-#include "fcs_stream_resolution.hpp"
-
 namespace fcs::host {
 
 class HostController;
 
-HWND CreatePreviewWindow(HINSTANCE instance, HostController& controller,
-                         StreamResolution resolution);
-bool ResizePreviewWindowClient(HWND window, StreamResolution resolution);
+HWND CreatePreviewWindow(HINSTANCE instance, HostController& controller);
+HWND PreviewSurfaceWindow(HWND window);
+void SetPreviewNativeSize(HWND window, UINT width, UINT height);
+bool ResizePreviewWindowClient(HWND window, UINT width, UINT height);
 
 } // namespace fcs::host

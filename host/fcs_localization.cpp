@@ -11,22 +11,59 @@ struct Translation {
 
 constexpr Translation kTranslations[] = {
     {kControlTitle, L"FFXIV Clean Stream — 控制面板"},
+    {L"The preview process could not be started (0x%08lX).",
+     L"无法启动预览进程（0x%08lX）。"},
     {kIntroText,
-     L"1. 启动 FFXIV，并确保 MMOMinion 界面已显示。\r\n"
-     L"2. 选择设置，然后点击“开始 / 继续”。\r\n"
+     L"1. 启动 FFXIV，并等待 MMOMinion 界面显示。\r\n"
+     L"2. 点击“开始 / 继续”开始自动捕获。\r\n"
      L"3. 在 Discord 中共享“FFXIV Clean Stream”窗口，请勿共享 FFXIV。"},
+    {kAutomaticCaptureText,
+     L"保留游戏原始分辨率，帧率自动跟随游戏。\r\n"
+     L"窗口大小仅改变预览的显示尺寸。"},
     {kInitialStatus, L"尚未连接游戏。点击“开始 / 继续”后，本应用才会连接 FFXIV。"},
     {L"Start / Resume", L"开始 / 继续"},
     {L"Pause capture", L"暂停捕获"},
     {L"End stream", L"结束直播"},
+    {L"Window: Match game", L"窗口：匹配游戏"},
+    {L"Window: 1920 × 1080", L"窗口：1920 × 1080"},
+    {L"Window: 1280 × 720", L"窗口：1280 × 720"},
+    {L"Window: Custom", L"窗口：自定义"},
+    {L"The preview window could not be resized.", L"无法调整预览窗口大小。"},
+    {L"Apps to share", L"共享应用音频"},
+    {L"Refresh apps", L"刷新应用"},
+    {L"Mute local preview", L"本地预览静音"},
+    {L"Set up stream audio", L"设置直播音频"},
+    {L"FFXIV (game)", L"FFXIV（游戏）"},
+    {kAudioSelectionHint,
+     L"勾选的应用音频会传到直播。\r\n"
+     L"本地预览静音不影响直播声音。"},
+    {kAutomaticCaptureCompactText, L"原始分辨率；自动帧率。"},
+    {L"Audio error (0x%08lX). Check the selected apps and click Start / Resume to retry. "
+     L"Per-app audio needs Windows build 20348 or newer.",
+     L"音频错误（0x%08lX）。请检查所选应用，点击“开始 / 继续”重试。"
+     L"应用音频捕获需要 Windows 内部版本 20348 或更新版本。"},
+    {L"Audio off: no apps selected.", L"音频已关闭：未选择应用。"},
+    {L"One-time setup needed: click Set up stream audio, install VB-CABLE, then Refresh apps. "
+     L"Keep your headphones as the Windows default.",
+     L"需要一次性设置：点击“设置直播音频”，安装 VB-CABLE，然后点击“刷新应用”。"
+     L"请将耳机保留为 Windows 默认设备。"},
+    {L"Choose your headphones as the Windows default once. "
+     L"VB-CABLE is reserved for stream audio.",
+     L"请先将耳机设为 Windows 默认设备。VB-CABLE 专用于直播音频。"},
+    {L"Audio selection ready. Starts with the clean preview.",
+     L"音频选择已就绪，将随纯净画面预览一起启动。"},
+    {L"Audio ready: %u apps. Mix level: %u%%. %s",
+     L"音频已就绪：%u 个应用。混音电平：%u%%。%s"},
+    {L"Local preview muted; stream audio stays on.",
+     L"本地预览已静音；直播音频保持开启。"},
+    {L"Local preview on; stream audio stays on.",
+     L"本地预览已开启；直播音频保持开启。"},
+    {L"Local preview unavailable; stream audio stays on.",
+     L"本地预览不可用；直播音频保持开启。"},
+    {L"Preparing selected app audio...", L"正在准备所选应用的音频…"},
     {L"Copy error", L"复制错误"},
     {L"Copied!", L"已复制！"},
     {L"Copy failed", L"复制失败"},
-    {L"Frame rate:", L"帧率："},
-    {L"Resolution:", L"分辨率："},
-    {L"30 FPS (recommended)", L"30 FPS（推荐）"},
-    {L"60 FPS", L"60 FPS"},
-    {L"15 FPS (lightest)", L"15 FPS（最低负载）"},
     {L"FFXIV Clean Stream could not reserve its controller session.",
      L"FFXIV Clean Stream 无法创建控制器会话。"},
     {L"FFXIV Clean Stream is already running.", L"FFXIV Clean Stream 已在运行。"},
@@ -50,8 +87,8 @@ constexpr Translation kTranslations[] = {
     {L"FFXIV exited. Start the new game session, then click Start / Resume.",
      L"FFXIV 已退出。请重新启动游戏，然后点击“开始 / 继续”。"},
     {L"The preview could not open this GPU format after three attempts. "
-     L"Choose 30 FPS and click Start / Resume to try again.",
-     L"预览已尝试三次，仍无法打开此 GPU 格式。请选择 30 FPS，然后点击“开始 / 继续”重试。"},
+     L"Click Start / Resume to try again.",
+     L"预览已尝试三次，仍无法打开此 GPU 格式。请点击“开始 / 继续”重试。"},
     {L"Ready. Share the window named ‘FFXIV Clean Stream’ in Discord.\r\n\r\n"
      L"Clean frames: %lld    Busy frames dropped: %lld\r\n"
      L"Worst measured copy-submit CPU time: %.1f microseconds\r\n\r\n%s",

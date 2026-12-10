@@ -5,13 +5,14 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <commctrl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <wchar.h>
 
 #include "../host/fcs_controller.hpp"
 #include "../host/fcs_preview_window.hpp"
-#include "../host/fcs_stream_resolution.hpp"
+#include "../host/fcs_local_monitor.hpp"
 #include "../host/fcs_target.hpp"
 #include "../host/fcs_ui.hpp"
 
@@ -24,6 +25,20 @@ bool g_clipboardSucceeds = true;
 HWND g_dummyTarget = nullptr;
 HWND g_clipboardOwner = nullptr;
 wchar_t g_clipboardText[2048]{};
+constexpr DWORD kSpotifyPid = 424242;
+constexpr DWORD kBrowserPid = 434343;
+LONG g_audioStarts = 0;
+LONG g_audioStops = 0;
+LONG g_setupRequests = 0;
+bool g_audioRunning = false;
+HRESULT g_audioStartError = S_OK;
+bool g_audioSetupAvailable = true;
+HRESULT g_audioResolveError = S_OK;
+bool g_gameAudioIdentityAvailable = true;
+bool g_localPreviewMuted = true;
+fcs::host::AudioProcess g_audioProcesses[fcs::host::kMaxAudioInputs]{};
+UINT g_audioProcessCount = 0;
+wchar_t g_audioOutput[512]{};
 
 // Language changes exercise real persistence without reading or writing the
 // user's preferences. Delete only the files/directories created by this test.
@@ -178,10 +193,6 @@ HWND FindChildByText(HWND parent, const wchar_t* className,
     return nullptr;
 }
 
-HWND FindResolutionCombo(HWND parent) {
-    return GetDlgItem(parent, 1006);
-}
-
 bool ExpectText(HWND window, const wchar_t* expected) {
     wchar_t text[2048]{};
     return window && GetWindowTextW(window, text, _countof(text)) &&
@@ -189,8 +200,21 @@ bool ExpectText(HWND window, const wchar_t* expected) {
 }
 
 bool VerifyTextFits(HWND control) {
+    RECT controlClient{};
+    if (!GetClientRect(control, &controlClient)) return false;
     for (HWND child = GetWindow(control, GW_CHILD); child;
          child = GetWindow(child, GW_HWNDNEXT)) {
+        if (!(GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE)) continue;
+        RECT bounds{};
+        if (!GetWindowRect(child, &bounds)) return false;
+        MapWindowPoints(HWND_DESKTOP, control,
+                        reinterpret_cast<POINT*>(&bounds), 2);
+        if (bounds.left < 0 || bounds.top < 0 ||
+            bounds.right > controlClient.right ||
+            bounds.bottom > controlClient.bottom) {
+            wprintf(L"FAIL: UI child %d is outside the control window\n", GetDlgCtrlID(child));
+            return false;
+        }
         wchar_t className[32]{}, text[2048]{};
         GetClassNameW(child, className, _countof(className));
         const bool button = _wcsicmp(className, L"Button") == 0;
@@ -230,6 +254,26 @@ bool VerifyTextFits(HWND control) {
             return false;
         }
     }
+    const HWND status = GetDlgItem(control, 1004);
+    RECT statusBounds{}, informationBounds{}, audioListBounds{};
+    if (!status || !GetWindowRect(status, &statusBounds) ||
+        !GetWindowRect(GetDlgItem(control, 1019), &informationBounds) ||
+        !GetWindowRect(GetDlgItem(control, 1014), &audioListBounds)) return false;
+    MapWindowPoints(HWND_DESKTOP, control, reinterpret_cast<POINT*>(&statusBounds), 2);
+    MapWindowPoints(HWND_DESKTOP, control, reinterpret_cast<POINT*>(&informationBounds), 2);
+    MapWindowPoints(HWND_DESKTOP, control, reinterpret_cast<POINT*>(&audioListBounds), 2);
+    if (statusBounds.bottom - statusBounds.top < 48 ||
+        statusBounds.top < informationBounds.bottom + 8 ||
+        statusBounds.bottom > controlClient.bottom - 8 ||
+        audioListBounds.bottom - audioListBounds.top < 90 ||
+        !(GetWindowLongPtrW(status, GWL_STYLE) & ES_MULTILINE) ||
+        !(GetWindowLongPtrW(status, GWL_STYLE) & ES_READONLY)) {
+        wprintf(L"FAIL: status area is not usable (%ldx%ld at y=%ld, client=%ldx%ld)\n",
+                statusBounds.right - statusBounds.left,
+                statusBounds.bottom - statusBounds.top, statusBounds.top,
+                controlClient.right, controlClient.bottom);
+        return false;
+    }
     return true;
 }
 
@@ -244,15 +288,43 @@ bool DispatchControlNotification(HWND control, HWND child,
     return true;
 }
 
+bool SelectWindowSize(HWND control, int index) {
+    HWND combo = GetDlgItem(control, 1012);
+    return combo && SendMessageW(combo, CB_GETCOUNT, 0, 0) == 4 &&
+           SendMessageW(combo, CB_SETCURSEL, index, 0) == index &&
+           DispatchControlNotification(control, combo, CBN_SELCHANGE) &&
+           SendMessageW(combo, CB_GETCURSEL, 0, 0) == index;
+}
+
+bool ExpectWindowSizeOptions(HWND control, fcs::host::UiLanguage language,
+                             LRESULT selected) {
+    const wchar_t* labels[] = {
+        L"Window: Match game", L"Window: 1920 × 1080",
+        L"Window: 1280 × 720", L"Window: Custom",
+    };
+    HWND combo = GetDlgItem(control, 1012);
+    if (!combo || SendMessageW(combo, CB_GETCOUNT, 0, 0) !=
+            static_cast<LRESULT>(_countof(labels)) ||
+        SendMessageW(combo, CB_GETCURSEL, 0, 0) != selected) return false;
+    for (UINT index = 0; index < _countof(labels); ++index) {
+        wchar_t actual[128]{};
+        if (SendMessageW(combo, CB_GETLBTEXT, index,
+                reinterpret_cast<LPARAM>(actual)) == CB_ERR ||
+            wcscmp(actual, fcs::host::UiText(language, labels[index])) != 0) return false;
+    }
+    return true;
+}
+
 bool SwitchLanguage(HWND control, fcs::host::HostController& controller,
                      fcs::host::UiLanguage language) {
     using namespace fcs::host;
+    SendMessageW(control, WM_TIMER, 1, 0);
     HWND combo = GetDlgItem(control, 1008);
-    HWND fps = GetDlgItem(control, 1003);
-    const LRESULT fpsSelection = SendMessageW(fps, CB_GETCURSEL, 0, 0);
-    const auto resolution = controller.SelectedStreamResolution();
     const HWND preview = controller.PreviewWindow();
+    RECT before{}, after{};
+    if (preview) GetClientRect(preview, &before);
     const LONG finds = g_findTargetCalls, injections = g_injectCalls;
+    const LRESULT windowSize = SendDlgItemMessageW(control, 1012, CB_GETCURSEL, 0, 0);
     const int index = language == UiLanguage::SimplifiedChinese ? 1 : 0;
     if (!combo || SendMessageW(combo, CB_GETCOUNT, 0, 0) != 2 ||
         SendMessageW(combo, CB_SETCURSEL, index, 0) != index ||
@@ -261,18 +333,19 @@ bool SwitchLanguage(HWND control, fcs::host::HostController& controller,
         !ExpectText(GetDlgItem(control, 1001), UiText(language, L"Start / Resume")) ||
         !ExpectText(GetDlgItem(control, 1002), UiText(language, L"Pause capture")) ||
         !ExpectText(GetDlgItem(control, 1005), UiText(language, L"End stream")) ||
+        !ExpectWindowSizeOptions(control, language, windowSize) ||
+        !ExpectText(GetDlgItem(control, 1020), UiText(language, L"Mute local preview")) ||
+        !ExpectText(GetDlgItem(control, 1021), UiText(language, L"Set up stream audio")) ||
         !ExpectText(control, UiText(language, kControlTitle)) ||
         controller.PreviewWindow() != preview ||
-        controller.SelectedStreamResolution() != resolution ||
-        SendMessageW(fps, CB_GETCURSEL, 0, 0) != fpsSelection ||
+        GetDlgItem(control, 1003) || GetDlgItem(control, 1006) ||
         g_findTargetCalls != finds || g_injectCalls != injections ||
         !VerifyTextFits(control)) {
         wprintf(L"FAIL: live language switch changed capture/settings or UI text\n");
         return false;
     }
-    wchar_t option[128]{};
-    SendMessageW(fps, CB_GETLBTEXT, 0, reinterpret_cast<LPARAM>(option));
-    return wcscmp(option, UiText(language, L"30 FPS (recommended)")) == 0 &&
+    if (preview) GetClientRect(preview, &after);
+    return EqualRect(&before, &after) &&
            (!preview || ExpectText(preview, L"FFXIV Clean Stream"));
 }
 
@@ -364,33 +437,185 @@ bool ExpectClientSize(HWND window, uint32_t expectedWidth,
     return true;
 }
 
-bool VerifyResolutionPresets() {
-    using fcs::host::IsSupportedStreamResolution;
-    using fcs::host::StreamResolution;
-    using fcs::host::StreamResolutionDimensions;
+void PublishNativeMetadata(FcsIpcV1* ipc, UINT width, UINT height) {
+    if (!ipc) return;
+    InterlockedIncrement64(&ipc->generation);
+    MemoryBarrier();
+    ipc->width = width;
+    ipc->height = height;
+    ipc->format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    ipc->sampleCount = 1;
+    ipc->sharingMode = FCS_SHARING_NT_NAME;
+    for (UINT slot = 0; slot < FCS_SLOT_COUNT; ++slot) {
+        // The injected state prevents viewer creation. These names only make
+        // metadata valid for the controller's sizing and Match game size path.
+        swprintf_s(ipc->sharedNames[slot], L"Local\\FcsHiddenLifecycle.%lu.%u",
+                   GetCurrentProcessId(), slot);
+    }
+    MemoryBarrier();
+    InterlockedIncrement64(&ipc->generation);
+}
 
-    const auto hd = StreamResolutionDimensions(StreamResolution::Hd720);
-    const auto fullHd =
-        StreamResolutionDimensions(StreamResolution::FullHd1080);
-    if (fcs::host::kDefaultStreamResolution != StreamResolution::Hd720 ||
-        !IsSupportedStreamResolution(StreamResolution::Hd720) ||
-        !IsSupportedStreamResolution(StreamResolution::FullHd1080) ||
-        IsSupportedStreamResolution(static_cast<StreamResolution>(2)) ||
-        IsSupportedStreamResolution(
-            static_cast<StreamResolution>(UINT32_MAX)) ||
-        hd.width != 1280 || hd.height != 720 ||
-        fullHd.width != 1920 || fullHd.height != 1080 ||
-        hd.width * 9u != hd.height * 16u ||
-        fullHd.width * 9u != fullHd.height * 16u) {
-        wprintf(L"FAIL: the stream-resolution preset table changed\n");
+bool ExpectResizable(HWND window, const wchar_t* stage) {
+    const LONG_PTR style = window ? GetWindowLongPtrW(window, GWL_STYLE) : 0;
+    if ((style & WS_THICKFRAME) && (style & WS_MAXIMIZEBOX)) return true;
+    wprintf(L"FAIL: %ls does not allow resizing and maximizing\n", stage);
+    return false;
+}
+
+bool VerifyControlLayoutSizes(HWND control, fcs::host::HostController& controller) {
+    const struct { UINT width; UINT height; } sizes[] = {
+        {480, 580}, {680, 680}, {960, 640}, {1440, 900},
+    };
+    const fcs::host::UiLanguage languages[] = {
+        fcs::host::UiLanguage::English, fcs::host::UiLanguage::SimplifiedChinese,
+    };
+    for (const auto& size : sizes) {
+        if (!fcs::host::ResizePreviewWindowClient(control, size.width, size.height) ||
+            !ExpectClientSize(control, size.width, size.height, L"control layout size")) {
+            return false;
+        }
+        for (const auto language : languages) {
+            if (!SwitchLanguage(control, controller, language) ||
+                !ExpectHidden(control, L"control layout regression")) {
+                wprintf(L"FAIL: %ux%u controls layout in language %u\n",
+                        size.width, size.height, static_cast<unsigned int>(language));
+                return false;
+            }
+        }
+    }
+    return fcs::host::ResizePreviewWindowClient(control, 680, 680) &&
+           SwitchLanguage(control, controller, fcs::host::UiLanguage::English);
+}
+
+bool SetAudioCheck(HWND control, fcs::host::HostController& controller,
+                    UINT index, bool checked) {
+    HWND list = GetDlgItem(control, 1014);
+    if (!list || index >= controller.AudioSources().count) return false;
+    ListView_SetCheckState(list, static_cast<int>(index), checked);
+    return controller.AudioSources().items[index].selected == checked &&
+           (ListView_GetCheckState(list, static_cast<int>(index)) != FALSE) == checked;
+}
+
+bool SetLocalMute(HWND control, fcs::host::HostController& controller, bool muted) {
+    HWND checkbox = GetDlgItem(control, 1020);
+    if (!checkbox) return false;
+    SendMessageW(checkbox, BM_SETCHECK, muted ? BST_CHECKED : BST_UNCHECKED, 0);
+    return DispatchControlNotification(control, checkbox, BN_CLICKED) &&
+        controller.LocalPreviewMuted() == muted && g_localPreviewMuted == muted &&
+        SendMessageW(checkbox, BM_GETCHECK, 0, 0) == (muted ? BST_CHECKED : BST_UNCHECKED);
+}
+
+bool ExpectAudioConfigurationError(HWND control, fcs::host::HostController& controller,
+                                   const wchar_t* token, bool copy) {
+    wchar_t error[512]{};
+    GetWindowTextW(GetDlgItem(control, 1019), error, _countof(error));
+    if (controller.AudioSetupRequired() ||
+        (GetWindowLongPtrW(GetDlgItem(control, 1021), GWL_STYLE) & WS_VISIBLE) ||
+        !IsWindowEnabled(GetDlgItem(control, 1007)) || !wcsstr(error, token) ||
+        wcsstr(error, L"install VB-CABLE")) {
+        wprintf(L"FAIL: audio configuration error incorrectly requested component setup: %ls\n", error);
         return false;
     }
+    if (copy) {
+        const LONG writesBefore = g_clipboardWrites;
+        if (!DispatchControlNotification(control, GetDlgItem(control, 1007), BN_CLICKED) ||
+            g_clipboardWrites != writesBefore + 1 || wcscmp(g_clipboardText, error) != 0) {
+            wprintf(L"FAIL: audio configuration error was not copied in full\n");
+            return false;
+        }
+    }
     return true;
+}
+
+bool ExpectAudioInputs(bool game, bool spotify, const wchar_t* stage) {
+    const UINT expectedCount = static_cast<UINT>(game) + static_cast<UINT>(spotify);
+    bool foundGame = false, foundSpotify = false;
+    for (UINT index = 0; index < g_audioProcessCount; ++index) {
+        foundGame |= g_audioProcesses[index].pid == GetCurrentProcessId();
+        foundSpotify |= g_audioProcesses[index].pid == kSpotifyPid;
+    }
+    if (g_audioRunning && g_audioProcessCount == expectedCount &&
+        foundGame == game && foundSpotify == spotify &&
+        wcscmp(g_audioOutput, L"test-stream-endpoint") == 0) return true;
+    wprintf(L"FAIL: %ls audio relay inputs (running=%u, count=%u, game=%u, Spotify=%u)\n",
+            stage, g_audioRunning, g_audioProcessCount, foundGame, foundSpotify);
+    return false;
 }
 
 } // namespace
 
 namespace fcs::host {
+
+bool ReadAudioProcessIdentity(DWORD pid, AudioProcess& process) {
+    if (pid == GetCurrentProcessId() && !g_gameAudioIdentityAvailable) return false;
+    if (pid != GetCurrentProcessId() && pid != kSpotifyPid && pid != kBrowserPid) return false;
+    process = AudioProcess{pid, pid == GetCurrentProcessId() ? 111u :
+        (pid == kSpotifyPid ? 222u : 333u)};
+    return true;
+}
+
+HRESULT EnumerateAudioApps(AudioAppList& apps) {
+    apps = AudioAppList{};
+    apps.count = 3;
+    apps.items[0].game = true;
+    apps.items[0].selected = true;
+    wcsncpy_s(apps.items[0].name, L"FFXIV (game)", _TRUNCATE);
+    apps.items[1].process = AudioProcess{kSpotifyPid, 222};
+    wcsncpy_s(apps.items[1].name, L"Spotify", _TRUNCATE);
+    wcsncpy_s(apps.items[1].imagePath, L"C:\\FcsTest\\Spotify.exe", _TRUNCATE);
+    apps.items[2].process = AudioProcess{kBrowserPid, 333};
+    wcsncpy_s(apps.items[2].name, L"Browser", _TRUNCATE);
+    wcsncpy_s(apps.items[2].imagePath, L"C:\\FcsTest\\Browser.exe", _TRUNCATE);
+    return S_OK;
+}
+
+HRESULT ResolveStreamAudioEndpoint(wchar_t* id, UINT idChars) {
+    if (!id || idChars < _countof(L"test-stream-endpoint")) return E_INVALIDARG;
+    id[0] = L'\0';
+    if (FAILED(g_audioResolveError)) return g_audioResolveError;
+    if (!g_audioSetupAvailable) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    wcscpy_s(id, idChars, L"test-stream-endpoint");
+    return S_OK;
+}
+
+bool IsStreamAudioEndpoint(const wchar_t* id) {
+    return g_audioSetupAvailable && id && wcscmp(id, L"test-stream-endpoint") == 0;
+}
+
+bool IsLocalPreviewMuted() { return g_localPreviewMuted; }
+void SetLocalPreviewMuted(bool muted) { g_localPreviewMuted = muted; }
+HRESULT LocalPreviewError() { return S_OK; }
+void PublishLocalPreview(const float*, UINT) {}
+void RequestStreamAudioSetup() { ++g_setupRequests; }
+
+AudioMixer::~AudioMixer() { Stop(); }
+
+HRESULT AudioMixer::Start(const AudioProcess* processes, UINT count,
+                          const wchar_t* endpoint) {
+    if (!processes || !count || count > kMaxAudioInputs || !endpoint || !endpoint[0]) {
+        return E_INVALIDARG;
+    }
+    ++g_audioStarts;
+    if (FAILED(g_audioStartError)) return g_audioStartError;
+    g_audioRunning = true;
+    g_audioProcessCount = count;
+    for (UINT index = 0; index < count; ++index) g_audioProcesses[index] = processes[index];
+    wcsncpy_s(g_audioOutput, endpoint, _TRUNCATE);
+    return S_OK;
+}
+
+void AudioMixer::Stop() {
+    if (g_audioRunning) ++g_audioStops;
+    g_audioRunning = false;
+}
+
+AudioSnapshot AudioMixer::Snapshot() const {
+    AudioSnapshot result{};
+    result.state = g_audioRunning ? AudioState::Streaming : AudioState::Stopped;
+    result.activeInputs = g_audioRunning ? g_audioProcessCount : 0;
+    return result;
+}
 
 bool FindFfxiv(TargetInfo& result) {
     ++g_findTargetCalls;
@@ -412,12 +637,10 @@ bool InjectHook(DWORD pid, wchar_t*, size_t) {
 
 int main() {
     using fcs::host::HostController;
-    using fcs::host::StreamResolution;
     using fcs::host::UiLanguage;
 
     TemporaryLanguageSettings settings;
     if (!settings.Initialize() || !VerifyLocalization()) return 1;
-    if (!VerifyResolutionPresets()) return 1;
 
     // Match the production process before any HWND is created. All preview
     // windows remain hidden throughout this test.
@@ -456,12 +679,8 @@ int main() {
     HWND copyErrorButton = control
         ? FindChildByText(control, L"BUTTON", L"Copy error")
         : nullptr;
-    HWND resolutionCombo = control ? FindResolutionCombo(control) : nullptr;
-    HWND statusLabel = control
-        ? FindChildByText(
-              control, L"STATIC",
-              L"Nothing is attached. This app will not touch FFXIV until you click Start / Resume.")
-        : nullptr;
+    HWND windowSizeCombo = control ? GetDlgItem(control, 1012) : nullptr;
+    HWND statusLabel = control ? GetDlgItem(control, 1004) : nullptr;
     HANDLE captureMapping = nullptr;
     FcsIpcV1* captureIpc = nullptr;
     bool passed = true;
@@ -469,19 +688,73 @@ int main() {
     if (!ExpectHidden(control, L"control window") ||
         !ExpectHidden(preview, L"initial preview") ||
         !ExpectHidden(g_dummyTarget, L"dummy target") || !startButton ||
-        !endButton || !copyErrorButton || !resolutionCombo || !statusLabel ||
+        !endButton || !copyErrorButton || !windowSizeCombo || !statusLabel ||
+        !ExpectWindowSizeOptions(control, UiLanguage::English, 0) ||
+        GetDlgItem(control, 1003) || GetDlgItem(control, 1006) ||
+        !(GetWindowLongPtrW(statusLabel, GWL_STYLE) & ES_READONLY) ||
+        !ExpectResizable(control, L"control window") ||
+        !ExpectResizable(preview, L"preview window") ||
         !ExpectPerMonitorV2(preview, L"initial preview")) {
         wprintf(L"FAIL: hidden UI controls were not created as expected\n");
         passed = false;
     }
     if (!controller.HasPreviewWindow() ||
         controller.PreviewWindow() != preview ||
-        !ExpectClientSize(preview, 1280, 720, L"default preset") ||
-        (copyErrorButton && IsWindowEnabled(copyErrorButton)) ||
-        (resolutionCombo &&
-         SendMessageW(resolutionCombo, CB_GETCURSEL, 0, 0) != 0)) {
+        !ExpectClientSize(preview, 1280, 720, L"initial placeholder size") ||
+        (copyErrorButton && IsWindowEnabled(copyErrorButton))) {
         passed = false;
     }
+    HWND audioApps = GetDlgItem(control, 1014);
+    HWND localMute = GetDlgItem(control, 1020);
+    HWND audioSetup = GetDlgItem(control, 1021);
+    HWND audioRefresh = GetDlgItem(control, 1015);
+    if (!audioApps || !localMute || !audioSetup || !audioRefresh ||
+        ListView_GetItemCount(audioApps) != 3 ||
+        !(ListView_GetExtendedListViewStyle(audioApps) & LVS_EX_CHECKBOXES) ||
+        !ListView_GetCheckState(audioApps, 0) || ListView_GetCheckState(audioApps, 1) ||
+        GetDlgItem(control, 1017) || GetDlgItem(control, 1018) ||
+        SendMessageW(localMute, BM_GETCHECK, 0, 0) != BST_CHECKED ||
+        !controller.LocalPreviewMuted() || controller.AudioSetupRequired() ||
+        (GetWindowLongPtrW(audioSetup, GWL_STYLE) & WS_VISIBLE) ||
+        g_audioRunning || g_audioStarts) {
+        wprintf(L"FAIL: audio UI did not default to checked FFXIV and muted local preview\n");
+        passed = false;
+    }
+    g_audioSetupAvailable = false;
+    if (!DispatchControlNotification(control, audioRefresh, BN_CLICKED) ||
+        !controller.AudioSetupRequired() ||
+        !(GetWindowLongPtrW(audioSetup, GWL_STYLE) & WS_VISIBLE) || g_audioRunning ||
+        !VerifyControlLayoutSizes(control, controller) ||
+        !DispatchControlNotification(control, audioSetup, BN_CLICKED) ||
+        g_setupRequests != 1) {
+        wprintf(L"FAIL: missing audio component did not expose one-time setup\n");
+        passed = false;
+    }
+    g_audioSetupAvailable = true;
+    if (!DispatchControlNotification(control, audioRefresh, BN_CLICKED) ||
+        controller.AudioSetupRequired() ||
+        (GetWindowLongPtrW(audioSetup, GWL_STYLE) & WS_VISIBLE)) {
+        wprintf(L"FAIL: installed audio component was not detected automatically\n");
+        passed = false;
+    }
+    // These resolver failures mean repair/retry, rather than reinstalling an
+    // already detected component. They must be copyable before Start too.
+    const struct { HRESULT result; const wchar_t* text; } routeErrors[] = {
+        {HRESULT_FROM_WIN32(ERROR_BAD_CONFIGURATION), L"Windows default"},
+        {E_ACCESSDENIED, L"80070005"},
+    };
+    for (const auto& routeError : routeErrors) {
+        g_audioResolveError = routeError.result;
+        if (!DispatchControlNotification(control, audioRefresh, BN_CLICKED) ||
+            !ExpectAudioConfigurationError(control, controller, routeError.text, false) ||
+            g_audioStarts || g_audioRunning) {
+            wprintf(L"FAIL: audio route diagnosis before Start\n");
+            passed = false;
+        }
+    }
+    g_audioResolveError = S_OK;
+    if (!DispatchControlNotification(control, audioRefresh, BN_CLICKED) ||
+        IsWindowEnabled(copyErrorButton)) passed = false;
     if (copyErrorButton) {
         DispatchControlNotification(control, copyErrorButton, BN_CLICKED);
     }
@@ -490,28 +763,42 @@ int main() {
         passed = false;
     }
 
-    // Exercise the actual combo-box notification rather than calling the
-    // controller directly. Control IDs distinguish resolution and language.
-    if (!resolutionCombo ||
-        SendMessageW(resolutionCombo, CB_SETCURSEL, 1, 0) != 1 ||
-        !DispatchControlNotification(control, resolutionCombo,
-                                     CBN_SELCHANGE) ||
-        controller.SelectedStreamResolution() !=
-            StreamResolution::FullHd1080 ||
-        !ExpectClientSize(preview, 1920, 1080, L"1080p combo preset") ||
+    // An arbitrary, non-16:9 client size must survive language and DPI updates.
+    if (!fcs::host::ResizePreviewWindowClient(preview, 913, 577) ||
+        !ExpectClientSize(preview, 913, 577, L"arbitrary preview size") ||
         !ExpectHidden(preview, L"resized preview")) {
-        wprintf(L"FAIL: resolution combo did not dispatch the 1080p preset\n");
+        wprintf(L"FAIL: arbitrary preview resize failed\n");
+        passed = false;
+    }
+    if (!VerifyControlLayoutSizes(control, controller)) {
+        wprintf(L"FAIL: control window did not relayout after resizing\n");
         passed = false;
     }
 
-    HWND fpsCombo = GetDlgItem(control, 1003);
-    SendMessageW(fpsCombo, CB_SETCURSEL, 2, 0);
     if (!SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese) ||
         !ExpectText(statusLabel, L"尚未连接游戏。点击“开始 / 继续”后，本应用才会连接 FFXIV。") ||
         !SwitchLanguage(control, controller, UiLanguage::English)) {
         passed = false;
     }
-    SendMessageW(fpsCombo, CB_SETCURSEL, 0, 0);
+    // Change independent checkboxes through the real ListView notifications.
+    // Sources and the stream component below are deterministic stubs; no user's audio
+    // sessions, devices, mixer, microphone, or clipboard are accessed.
+    if (!SetAudioCheck(control, controller, 1, true) ||
+        !SetAudioCheck(control, controller, 0, false) ||
+        !DispatchControlNotification(control, audioRefresh, BN_CLICKED) ||
+        controller.AudioSources().items[0].selected ||
+        !controller.AudioSources().items[1].selected ||
+        !SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese) ||
+        controller.AudioSources().items[0].selected ||
+        !controller.AudioSources().items[1].selected ||
+        !SwitchLanguage(control, controller, UiLanguage::English) ||
+        !SetAudioCheck(control, controller, 0, true) ||
+        !SetAudioCheck(control, controller, 1, false) ||
+        !SetLocalMute(control, controller, false) ||
+        !SetLocalMute(control, controller, true) || g_audioRunning || g_audioStarts) {
+        wprintf(L"FAIL: audio checkbox/refresh/language selection or local preview mute\n");
+        passed = false;
+    }
 
     RECT dpiSuggested{};
     const UINT previewDpi = preview ? GetDpiForWindow(preview) : 0;
@@ -520,16 +807,23 @@ int main() {
                      MAKEWPARAM(static_cast<WORD>(previewDpi),
                                 static_cast<WORD>(previewDpi)),
                      reinterpret_cast<LPARAM>(&dpiSuggested)) != 0 ||
-        !ExpectClientSize(preview, 1920, 1080,
-                          L"same-DPI 1080p preset") ||
+        !ExpectClientSize(preview, 913, 577,
+                          L"same-DPI arbitrary preview size") ||
         !ExpectHidden(preview, L"DPI-adjusted preview")) {
-        wprintf(L"FAIL: DPI dispatch did not preserve the selected client size\n");
+        wprintf(L"FAIL: DPI dispatch did not preserve the client size\n");
         passed = false;
     }
 
     // Establish a real CaptureSession against this test process and its
     // private dummy HWND. Injection is stubbed to succeed without loading a
     // module or touching another process.
+    if (!SelectWindowSize(control, 1) ||
+        !ExpectClientSize(preview, 1920, 1080, L"preset selected before capture") ||
+        !ExpectHidden(preview, L"preset before capture") ||
+        g_findTargetCalls || g_injectCalls) {
+        wprintf(L"FAIL: selecting a display preset attached to the game\n");
+        passed = false;
+    }
     if (!DispatchControlNotification(control, startButton, BN_CLICKED) ||
         g_findTargetCalls != 1 || g_injectCalls != 1 ||
         !OpenCaptureIpc(captureMapping, captureIpc) ||
@@ -544,6 +838,79 @@ int main() {
         InterlockedAnd(
             &captureIpc->command,
             ~static_cast<LONG>(FCS_COMMAND_RECREATE_RESOURCES));
+        InterlockedExchange(&captureIpc->state, FCS_STATE_INJECTED);
+    }
+
+    // Native metadata changes size the first preview and follow a game
+    // resolution change. Resizing the preview afterward must stay independent
+    // until the user chooses Match game size or the game changes resolution.
+    // With explicit window-size selection, only Match game mode follows later
+    // metadata; preset and Custom display dimensions remain independent.
+    PublishNativeMetadata(captureIpc, 2560, 1440);
+    controller.Tick();
+    if (!ExpectClientSize(preview, 1920, 1080, L"preset survives first native metadata") ||
+        !SelectWindowSize(control, 2) ||
+        !ExpectClientSize(preview, 1280, 720, L"720p display with native capture") ||
+        !captureIpc || captureIpc->width != 2560 || captureIpc->height != 1440 ||
+        !ExpectCaptureControl(captureIpc, 0, false, L"display preset selection") ||
+        !SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese) ||
+        !SwitchLanguage(control, controller, UiLanguage::English) ||
+        !ExpectWindowSizeOptions(control, UiLanguage::English, 2)) {
+        wprintf(L"FAIL: display preset changed native capture or language state\n");
+        passed = false;
+    }
+    PublishNativeMetadata(captureIpc, 2048, 1536);
+    controller.Tick();
+    RECT fourThreeSurface{};
+    if (!ExpectClientSize(preview, 1280, 720, L"preset survives changed game resolution") ||
+        !GetClientRect(fcs::host::PreviewSurfaceWindow(preview), &fourThreeSurface) ||
+        fourThreeSurface.right != 960 || fourThreeSurface.bottom != 720 ||
+        !SelectWindowSize(control, 0)) passed = false;
+    PublishNativeMetadata(captureIpc, 1920, 1080);
+    controller.Tick();
+    if (!ExpectClientSize(preview, 1920, 1080, L"first native game size") ||
+        !ExpectHidden(preview, L"first native preview") ||
+        controller.HasPreviewDevice()) {
+        passed = false;
+    }
+    if (!fcs::host::ResizePreviewWindowClient(preview, 913, 577)) passed = false;
+    controller.Tick();
+    SendMessageW(control, WM_TIMER, 1, 0);
+    if (!ExpectClientSize(preview, 913, 577, L"user resize with stable native metadata")) {
+        passed = false;
+    }
+    PublishNativeMetadata(captureIpc, 2560, 1440);
+    controller.Tick();
+    if (!ExpectClientSize(preview, 913, 577, L"Custom survives game resolution change") ||
+        !ExpectWindowSizeOptions(control, UiLanguage::English, 3) ||
+        !fcs::host::ResizePreviewWindowClient(preview, 1000, 1000) ||
+        !ExpectClientSize(preview, 1000, 1000, L"square preview resize")) {
+        passed = false;
+    }
+    const HWND surface = fcs::host::PreviewSurfaceWindow(preview);
+    RECT surfaceClient{};
+    if (!surface || !GetClientRect(surface, &surfaceClient) ||
+        surfaceClient.right > 1000 || surfaceClient.bottom > 1000 ||
+        surfaceClient.right <= 0 || surfaceClient.bottom <= 0 ||
+        surfaceClient.right * 9 - surfaceClient.bottom * 16 > 16 ||
+        surfaceClient.bottom * 16 - surfaceClient.right * 9 > 16) {
+        wprintf(L"FAIL: resized preview surface did not preserve native aspect ratio\n");
+        passed = false;
+    }
+    if (!SelectWindowSize(control, 0) ||
+        !ExpectClientSize(preview, 2560, 1440, L"Match game size selection") ||
+        !ExpectHidden(preview, L"matched native preview") ||
+        g_findTargetCalls != 1 || g_injectCalls != 1 ||
+        !ExpectCaptureControl(captureIpc, 0, false, L"native preview sizing")) {
+        wprintf(L"FAIL: native preview sizing changed capture lifecycle\n");
+        passed = false;
+    }
+    if (captureIpc) {
+        // Keep the following status tests GPU-free: they deliberately switch
+        // state to STREAMING while testing statistics rather than transport.
+        InterlockedIncrement64(&captureIpc->generation);
+        captureIpc->sharingMode = FCS_SHARING_NONE;
+        InterlockedIncrement64(&captureIpc->generation);
     }
 
     // Statistics and helper messages use the same snapshot in both languages.
@@ -556,8 +923,55 @@ int main() {
                   L"Clean frames are reaching the standalone preview.", _TRUNCATE);
         InterlockedExchange(&captureIpc->state, FCS_STATE_STREAMING);
     }
-    for (UINT tick = 0; tick < 30; ++tick) controller.Tick();
+    Sleep(510);
+    controller.Tick();
+    if (!ExpectAudioInputs(true, false, L"FFXIV only") ||
+        !SetAudioCheck(control, controller, 1, true) ||
+        !ExpectAudioInputs(true, true, L"FFXIV and Spotify") ||
+        !SetAudioCheck(control, controller, 0, false) ||
+        !ExpectAudioInputs(false, true, L"Spotify only") ||
+        !DispatchControlNotification(control, audioRefresh, BN_CLICKED) ||
+        !ExpectAudioInputs(false, true, L"refresh while streaming") ||
+        !SetAudioCheck(control, controller, 0, true) ||
+        !SetAudioCheck(control, controller, 0, false) ||
+        !SetAudioCheck(control, controller, 1, false) || g_audioRunning ||
+        !SetAudioCheck(control, controller, 0, true) ||
+        !SetAudioCheck(control, controller, 1, true) ||
+        !ExpectAudioInputs(true, true, L"audio reenabled")) {
+        wprintf(L"FAIL: independent app audio selection and live relay changes\n");
+        passed = false;
+    }
+    const LONG startsBeforeMissingComponent = g_audioStarts;
+    g_audioSetupAvailable = false;
+    if (!DispatchControlNotification(control, audioRefresh, BN_CLICKED) ||
+        g_audioRunning || !controller.AudioSetupRequired() ||
+        g_audioStarts != startsBeforeMissingComponent ||
+        !(GetWindowLongPtrW(audioSetup, GWL_STYLE) & WS_VISIBLE)) {
+        wprintf(L"FAIL: missing component fell back to an arbitrary audio output\n");
+        passed = false;
+    }
+    g_audioSetupAvailable = true;
+    if (!DispatchControlNotification(control, audioRefresh, BN_CLICKED) ||
+        !ExpectAudioInputs(true, true, L"component restored while streaming") ||
+        controller.AudioSetupRequired() ||
+        (GetWindowLongPtrW(audioSetup, GWL_STYLE) & WS_VISIBLE)) {
+        passed = false;
+    }
+    const LONG startsBeforeMute = g_audioStarts, stopsBeforeMute = g_audioStops;
+    if (!SetLocalMute(control, controller, false) ||
+        !ExpectAudioInputs(true, true, L"local preview enabled") ||
+        !SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese) ||
+        controller.LocalPreviewMuted() ||
+        !SwitchLanguage(control, controller, UiLanguage::English) ||
+        !SetLocalMute(control, controller, true) ||
+        !ExpectAudioInputs(true, true, L"local preview muted") ||
+        g_audioStarts != startsBeforeMute || g_audioStops != stopsBeforeMute) {
+        wprintf(L"FAIL: local preview mute altered or restarted stream audio\n");
+        passed = false;
+    }
     if (!SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese) ||
+        !ExpectText(GetDlgItem(control, 1019),
+            L"音频已就绪：2 个应用。混音电平：0%。本地预览已静音；直播音频保持开启。") ||
         !ExpectText(statusLabel,
             L"已就绪。请在 Discord 中共享“FFXIV Clean Stream”窗口。\r\n\r\n"
             L"纯净画面帧数：12345    因忙碌丢弃的帧数：9\r\n"
@@ -565,6 +979,7 @@ int main() {
             L"纯净画面正在传送到独立预览窗口。") ||
         !ExpectCaptureControl(captureIpc, 0, false, L"language switch while streaming") ||
         !DispatchControlNotification(control, GetDlgItem(control, 1002), BN_CLICKED) ||
+        g_audioRunning ||
         !ExpectText(statusLabel, L"已暂停 GPU 帧复制。点击“开始 / 继续”可恢复捕获。") ||
         !SwitchLanguage(control, controller, UiLanguage::English) ||
         !ExpectText(statusLabel, L"GPU frame copies are paused. Click Start / Resume to resume.") ||
@@ -596,7 +1011,8 @@ int main() {
                   rawError, _TRUNCATE);
         InterlockedExchange(&captureIpc->state, FCS_STATE_ERROR);
     }
-    for (UINT tick = 0; tick < 30; ++tick) controller.Tick();
+    Sleep(510);
+    controller.Tick();
     if (statusLabel) {
         GetWindowTextW(statusLabel, displayedError,
                        static_cast<int>(sizeof(displayedError) /
@@ -682,7 +1098,7 @@ int main() {
         passed = false;
     }
     if (captureIpc) {
-        InterlockedExchange(&captureIpc->state, FCS_STATE_INJECTED);
+        InterlockedExchange(&captureIpc->state, FCS_STATE_STREAMING);
         InterlockedAnd(
             &captureIpc->command,
             ~static_cast<LONG>(FCS_COMMAND_RECREATE_RESOURCES));
@@ -690,10 +1106,63 @@ int main() {
 
     // End through the real button dispatch. Tick must remain inert with no
     // preview and leave the retained session stopped.
+    controller.Tick();
+    if (!ExpectAudioInputs(true, true, L"audio before End")) passed = false;
+    // An audio-only failure must be copyable even while video is informational.
+    // The injected mixer error cannot affect a real endpoint or process.
+    g_audioStartError = E_ACCESSDENIED;
+    wchar_t audioError[512]{};
+    if (!DispatchControlNotification(control, audioRefresh, BN_CLICKED) || g_audioRunning ||
+        !IsWindowEnabled(copyErrorButton) ||
+        !SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese)) {
+        passed = false;
+    }
+    GetWindowTextW(GetDlgItem(control, 1019), audioError, _countof(audioError));
+    if (!wcsstr(audioError, L"音频错误") || !wcsstr(audioError, L"80070005") ||
+        !DispatchControlNotification(control, copyErrorButton, BN_CLICKED) ||
+        g_clipboardWrites != 4 || wcscmp(g_clipboardText, audioError) != 0) {
+        wprintf(L"FAIL: audio-only error was not localized and copied with its HRESULT\n");
+        passed = false;
+    }
+    g_audioStartError = S_OK;
+    if (!SwitchLanguage(control, controller, UiLanguage::English) ||
+        !DispatchControlNotification(control, audioRefresh, BN_CLICKED) ||
+        !ExpectAudioInputs(true, true, L"audio-only error retry") ||
+        IsWindowEnabled(copyErrorButton)) {
+        wprintf(L"FAIL: audio retry did not clear the copyable audio error\n");
+        passed = false;
+    }
+    for (const auto& routeError : routeErrors) {
+        g_audioResolveError = routeError.result;
+        if (!DispatchControlNotification(control, audioRefresh, BN_CLICKED) ||
+            g_audioRunning ||
+            !ExpectAudioConfigurationError(control, controller, routeError.text, true)) {
+            wprintf(L"FAIL: active audio route error diagnosis\n");
+            passed = false;
+        }
+        g_audioResolveError = S_OK;
+        if (!DispatchControlNotification(control, audioRefresh, BN_CLICKED) ||
+            !ExpectAudioInputs(true, true, L"route error recovery") ||
+            IsWindowEnabled(copyErrorButton)) passed = false;
+    }
+    // A disappearing game/process uses ERROR_NOT_FOUND too. With a healthy
+    // route that is an application error, not a request to install VB-CABLE.
+    g_gameAudioIdentityAvailable = false;
+    if (!DispatchControlNotification(control, audioRefresh, BN_CLICKED) ||
+        g_audioRunning ||
+        !ExpectAudioConfigurationError(control, controller, L"80070490", true)) {
+        wprintf(L"FAIL: missing game audio identity was diagnosed as missing component\n");
+        passed = false;
+    }
+    g_gameAudioIdentityAvailable = true;
+    if (!DispatchControlNotification(control, audioRefresh, BN_CLICKED) ||
+        !ExpectAudioInputs(true, true, L"game identity recovery") ||
+        IsWindowEnabled(copyErrorButton)) passed = false;
     const HWND buttonEndedPreview = controller.PreviewWindow();
     if (!DispatchControlNotification(control, endButton, BN_CLICKED) ||
         controller.HasPreviewWindow() || controller.PreviewWindow() ||
         (buttonEndedPreview && IsWindow(buttonEndedPreview)) ||
+        g_audioRunning ||
         !ExpectCaptureControl(captureIpc, 1, false, L"End button")) {
         wprintf(L"FAIL: End button left the hidden preview or capture active\n");
         passed = false;
@@ -704,21 +1173,23 @@ int main() {
         passed = false;
     }
 
-    // Choose 720p while ended, then take the retained-session Resume path via
-    // the Start button. Discovery and injection must not run a second time.
-    if (!resolutionCombo ||
-        SendMessageW(resolutionCombo, CB_SETCURSEL, 0, 0) != 0 ||
-        !DispatchControlNotification(control, resolutionCombo,
-                                     CBN_SELCHANGE) ||
-        controller.SelectedStreamResolution() != StreamResolution::Hd720 ||
-        !DispatchControlNotification(control, startButton, BN_CLICKED)) {
-        wprintf(L"FAIL: ended-session settings or Start dispatch failed\n");
+    // Resume the retained session at the last native game size. Discovery and
+    // injection must not run a second time.
+    // An ended stream can now retain a selected display preset instead of its
+    // native size without recreating the window until Start is requested.
+    if (!SelectWindowSize(control, 1) || controller.HasPreviewWindow() ||
+        !ExpectCaptureControl(captureIpc, 1, false, L"preset selected after End")) {
+        wprintf(L"FAIL: selecting an ended display preset restarted capture\n");
+        passed = false;
+    }
+    if (!DispatchControlNotification(control, startButton, BN_CLICKED)) {
+        wprintf(L"FAIL: retained-session Start dispatch failed\n");
         passed = false;
     }
     HWND resumedPreview = controller.PreviewWindow();
     if (!controller.HasPreviewWindow() || !resumedPreview ||
-         !ExpectClientSize(resumedPreview, 1280, 720,
-                           L"resumed 720p preset") ||
+         !ExpectClientSize(resumedPreview, 1920, 1080,
+                           L"resumed display preset") ||
          !ExpectHidden(resumedPreview, L"resumed preview") ||
          !ExpectPerMonitorV2(resumedPreview, L"resumed preview") ||
         g_findTargetCalls != 1 || g_injectCalls != 1 ||
@@ -733,6 +1204,9 @@ int main() {
             &captureIpc->command,
             ~static_cast<LONG>(FCS_COMMAND_RECREATE_RESOURCES));
     }
+    controller.Tick();
+    if (!ExpectAudioInputs(true, true, L"audio before preview X")) passed = false;
+    if (!fcs::host::ResizePreviewWindowClient(resumedPreview, 913, 577)) passed = false;
 
     // A synchronous WM_CLOSE is the preview title-bar X path. It must route
     // through EndCapture without destroying the hidden controls window.
@@ -740,6 +1214,7 @@ int main() {
         SendMessageW(resumedPreview, WM_CLOSE, 0, 0) != 0 ||
         controller.HasPreviewWindow() || controller.PreviewWindow() ||
         IsWindow(resumedPreview) || !ExpectHidden(control, L"control after X") ||
+        g_audioRunning ||
         !ExpectCaptureControl(captureIpc, 1, false, L"preview X") ||
         g_findTargetCalls != 1 || g_injectCalls != 1) {
         wprintf(L"FAIL: preview X did not end the retained stream safely\n");
@@ -756,6 +1231,8 @@ int main() {
     HWND unexpectedlyDestroyedPreview = controller.PreviewWindow();
     if (!ExpectHidden(unexpectedlyDestroyedPreview,
                       L"preview before direct destruction") ||
+        !ExpectClientSize(unexpectedlyDestroyedPreview, 913, 577,
+                          L"Custom size retained after preview X") ||
         !ExpectCaptureControl(captureIpc, 0, true,
                               L"resume after preview X")) {
         passed = false;
@@ -765,10 +1242,13 @@ int main() {
             &captureIpc->command,
             ~static_cast<LONG>(FCS_COMMAND_RECREATE_RESOURCES));
     }
+    controller.Tick();
+    if (!ExpectAudioInputs(true, true, L"audio before direct preview destruction")) passed = false;
     if (!unexpectedlyDestroyedPreview ||
         !DestroyWindow(unexpectedlyDestroyedPreview) ||
         controller.HasPreviewWindow() || controller.PreviewWindow() ||
         IsWindow(unexpectedlyDestroyedPreview) ||
+        g_audioRunning ||
         !ExpectCaptureControl(captureIpc, 1, false,
                               L"unexpected preview destruction") ||
         g_findTargetCalls != 1 || g_injectCalls != 1) {
@@ -784,7 +1264,8 @@ int main() {
     }
     // Cross the controller's periodic status-update boundary. A single Tick
     // would not prove that the no-preview guard keeps the ended text stable.
-    for (UINT tick = 0; tick < 64; ++tick) controller.Tick();
+    Sleep(510);
+    controller.Tick();
     if (statusLabel) {
         GetWindowTextW(statusLabel, statusAfterTick,
                        static_cast<int>(sizeof(statusAfterTick) /
@@ -842,6 +1323,6 @@ int main() {
     if (!passed) return 1;
     wprintf(L"PASS: hidden UI dispatch, English/Simplified Chinese switching, "
             L"language persistence, diagnostics, text layout, Copy error, preview X, "
-            L"retained resume, DPI, and 16:9 resolution presets\n");
+            L"retained resume, DPI, independent display presets, native resizing, and multiselect app audio lifecycle\n");
     return 0;
 }
