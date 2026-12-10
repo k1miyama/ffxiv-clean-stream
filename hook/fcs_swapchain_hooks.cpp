@@ -8,9 +8,9 @@ thread_local LONG g_proxyDepth = 0;
 void MarkHookOrderLost() {
     if (!g_ipcState.ipc || InterlockedCompareExchange(&g_swapChainState.hookOrderLost, 1, 0) != 0) return;
     InterlockedExchange(&g_ipcState.ipc->lastError, ERROR_INVALID_STATE);
-    SetMessage(L"MMOMinion changed the graphics hook after capture started. "
-               L"Capture stopped safely to avoid showing the overlay or hurting FPS. "
-               L"Restart FFXIV, wait for the MMOMinion GUI, then start this app again.");
+    SetMessage(L"An overlay changed while sharing. "
+               L"Sharing stopped to keep overlays out of the preview. "
+               L"Restart FFXIV, wait for your overlay, then start this app again.");
     InterlockedExchange(&g_ipcState.ipc->state, FCS_STATE_HOOK_ORDER_LOST);
     if (g_ipcState.readyEvent) SetEvent(g_ipcState.readyEvent);
 }
@@ -227,7 +227,7 @@ bool WrapSwapChain(IDXGISwapChain* swap,
         InterlockedExchange(&record.valid, 1);
         if (g_ipcState.ipc) {
             InterlockedIncrement64(&g_ipcState.ipc->rewrapCount);
-            SetMessage(L"Present is wrapped before the MMOMinion overlay.");
+            SetMessage(L"The game picture is connected. Check the preview before sharing.");
             InterlockedExchange(&g_ipcState.ipc->state, FCS_STATE_HOOKED);
         }
         wrapped = true;

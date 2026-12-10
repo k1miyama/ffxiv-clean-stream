@@ -1,6 +1,6 @@
 // End-to-end regression for the final producer-owned, non-keyed legacy
 // sharing fallback. This exercises the production injected DLL against the
-// hidden synthetic game; it never opens FFXIV, Discord, or MMOMinion.
+// hidden synthetic game; it never opens FFXIV, Discord, or user overlays.
 #include "capture_e2e_support.hpp"
 
 #include <stdio.h>

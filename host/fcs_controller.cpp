@@ -245,8 +245,8 @@ void HostController::StartCapture() {
         } else {
             if (ipc->state == FCS_STATE_HOOK_ORDER_LOST) {
                 SetStatus(
-                    L"MMOMinion changed its graphics hook after capture began. "
-                    L"Restart FFXIV, wait until the MMOMinion GUI is visible, "
+                    L"An overlay changed while sharing. "
+                    L"Restart FFXIV, wait until your overlay is visible, "
                     L"then click Start / Resume.", StatusSeverity::Error);
                 return;
             }
@@ -266,7 +266,7 @@ void HostController::StartCapture() {
     TargetInfo target{};
     if (!FindFfxiv(target)) {
         SetStatus(
-            L"FFXIV (DirectX 11) was not found. Start the game and MMOMinion first.",
+            L"FFXIV (DirectX 11) was not found. Open the game and your overlay first.",
             StatusSeverity::Error);
         return;
     }
@@ -277,7 +277,7 @@ void HostController::StartCapture() {
         return;
     }
     SetStatus(
-        L"Attaching after MMOMinion... waiting for the clean game frame.");
+        L"Connecting to FFXIV... waiting for the game picture.");
     wchar_t error[256]{};
     if (!InjectHook(target.pid, error, 256)) {
         SetStatus(error, StatusSeverity::Error);
@@ -368,8 +368,8 @@ void HostController::UpdateStatus() {
         } else if (state == FCS_STATE_HOOK_ORDER_LOST) {
             swprintf_s(
                 text[index], _countof(text[index]), UiText(language,
-                L"Capture stopped safely because MMOMinion changed its graphics hook.\r\n\r\n"
-                L"Restart FFXIV, wait until the MMOMinion GUI is visible, then click "
+                L"Sharing stopped because an overlay changed.\r\n\r\n"
+                L"Restart FFXIV, wait until your overlay is visible, then click "
                 L"Start / Resume.\r\n\r\n%s"),
                 diagnostic);
         } else if (state == FCS_STATE_ERROR) {

@@ -1,6 +1,6 @@
 # Synthetic capture tests
 
-These tests do not open or control FFXIV, Discord, or MMOMinion. The GPU end-to-end tests use a
+These tests do not open or control FFXIV, Discord, or any real overlays. The GPU end-to-end tests use a
 hidden Direct3D 11 child process, initially 96×64, with this render order:
 
 1. Draw a blue game scene containing a dark shadow region, near-black tonal detail, and a
@@ -93,6 +93,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\build_tests.ps1 -Run
 ```
 
 Pass `-Zig <path-to-zig.exe>` when Zig 0.16.0 is not in `.tools/zig-0.16.0` or on `PATH`.
+
+The normal `build.ps1` command produces only `build/FfxivCleanStream.exe` and
+`build/FfxivCleanStreamHook64.dll`. Compiler intermediates, symbols, the import library, and the
+build checksum manifest live in `out/production`. Tests and their verified copies of the runtime
+pair live in `out/tests`. `GpuShareSelfTest.exe` is a developer test built only by this test script;
+it is not included in the normal build or release package. Previous generated files in `build`
+are moved into a recoverable `out/legacy-build-*` directory when the normal build runs.
 
 The script rebuilds the production DLL first so black-box tests cannot use a stale binary. It also:
 

@@ -7,6 +7,7 @@
 #include "fcs_controller.hpp"
 #include "fcs_preview_window.hpp"
 #include "fcs_ui.hpp"
+#include "fcs_resources.hpp"
 
 namespace fcs::host {
 namespace {
@@ -443,6 +444,10 @@ bool CreateHostWindows(HINSTANCE instance, int showCommand,
     controlClass.cbSize = sizeof(controlClass);
     controlClass.lpfnWndProc = ControlWindowProc;
     controlClass.hInstance = instance;
+    controlClass.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(FCS_APP_ICON));
+    controlClass.hIconSm = static_cast<HICON>(LoadImageW(instance,
+        MAKEINTRESOURCEW(FCS_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
     controlClass.hCursor =
         LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     controlClass.hbrBackground =

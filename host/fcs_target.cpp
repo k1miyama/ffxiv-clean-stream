@@ -111,7 +111,7 @@ bool InjectHook(DWORD pid, wchar_t* error, size_t errorChars) {
     if (!process) {
         wcsncpy_s(
             error, errorChars,
-            L"Windows denied access to FFXIV. Run this app at the same privilege level as FFXIV.",
+            L"Cannot connect to FFXIV. Right-click this app and choose 'Run as administrator', then try again.",
             _TRUNCATE);
         return false;
     }

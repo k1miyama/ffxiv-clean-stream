@@ -1,0 +1,3 @@
+#include "fcs_resources.hpp"
+
+FCS_APP_ICON ICON "assets/ffxiv.ico"

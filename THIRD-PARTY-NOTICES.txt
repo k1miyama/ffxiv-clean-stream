@@ -9,3 +9,6 @@ License: BSD 2-Clause (the complete license is included as MinHook-LICENSE.txt)
 OBS Studio was consulted as an architectural reference only. No OBS source or
 binary is copied, linked, or distributed in this package.
 
+The FINAL FANTASY XIV icon belongs to SQUARE ENIX. It is copied unchanged from
+the installed game's normal shortcut icon (boot/FFXIV.ico).
+

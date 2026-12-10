@@ -1,6 +1,5 @@
 param(
-    [string]$Zig = "",
-    [switch]$RunSelfTest
+    [string]$Zig = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -11,12 +10,51 @@ Assert-FcsSourceManifest -Root $root
 $Zig = Resolve-FcsZig -Root $root -Requested $Zig
 
 $build = Join-Path $root "build"
-$stageRoot = Join-Path $build "staging"
+$production = Join-Path $root "out\production"
+$stageRoot = Join-Path $production "staging"
 $stage = Join-Path $stageRoot ([Guid]::NewGuid().ToString("N"))
 $minHook = Join-Path $root "third_party\minhook"
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 New-Item -ItemType Directory -Force -Path $stageRoot | Out-Null
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+$runtimeArtifacts = @("FfxivCleanStream.exe", "FfxivCleanStreamHook64.dll")
+$legacyNames = @(
+    "BUILD-SHA256SUMS.txt", "FfxivCleanStream.pdb", "FfxivCleanStreamHook64.pdb",
+    "FfxivCleanStreamHook64.lib", "GpuShareSelfTest.exe", "GpuShareSelfTest.pdb",
+    "SyntheticD3D11Game.exe", "SyntheticD3D11Game.pdb", "PlainLegacyRingProtocolTest.exe",
+    "PlainLegacyRingProtocolTest.pdb", "FcsStatusDump.exe", "FcsStatusDump.pdb", "header_check.o"
+) + @($FcsCaptureTestTargets | ForEach-Object {
+    $_.Output
+    [System.IO.Path]::ChangeExtension($_.Output, ".pdb")
+}) + @($FcsMinHookSources | ForEach-Object {
+    "test_mh_$([System.IO.Path]::GetFileNameWithoutExtension($_)).o"
+}) + @($FcsCaptureSupportSources | ForEach-Object {
+    "$([System.IO.Path]::GetFileNameWithoutExtension($_)).o"
+})
+$legacyEntries = @(Get-ChildItem -LiteralPath $build -Force | Where-Object {
+    $runtimeArtifacts -notcontains $_.Name
+})
+foreach ($entry in $legacyEntries) {
+    if (($entry.PSIsContainer -and $entry.Name -notin @("staging", "package-staging")) -or
+        (-not $entry.PSIsContainer -and $legacyNames -notcontains $entry.Name)) {
+        throw "Build contains an unclassified file; move it before building: $($entry.FullName)"
+    }
+}
+if ($legacyEntries.Count) {
+    $archive = Join-Path $root ("out\legacy-build-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $archive | Out-Null
+    foreach ($entry in $legacyEntries) {
+        $source = [System.IO.Path]::GetFullPath($entry.FullName)
+        $destination = [System.IO.Path]::GetFullPath((Join-Path $archive $entry.Name))
+        if ([System.IO.Path]::GetDirectoryName($source) -ne [System.IO.Path]::GetFullPath($build) -or
+            [System.IO.Path]::GetDirectoryName($destination) -ne [System.IO.Path]::GetFullPath($archive)) {
+            throw "Unexpected legacy build archive path."
+        }
+        Move-Item -LiteralPath $source -Destination $destination
+    }
+    Write-Host "Moved previous developer build files to $archive"
+}
 
 $cppFlags = @(
     "-target", "x86_64-windows-gnu", "-O2", "-std=c++17",
@@ -54,33 +92,21 @@ if ($LASTEXITCODE -ne 0) { throw "Hook build failed ($LASTEXITCODE)." }
 
 $hostSources = Resolve-FcsSourcePaths -Root $root `
     -RelativePaths @($FcsCommonSources + $FcsHostSources)
-& $Zig c++ @cppFlags @hostSources `
+$resource = Join-Path $stage "fcs_resources.res"
+& $Zig rc /I $root /I (Join-Path $root "host") /fo $resource (Join-Path $root "host\fcs_resources.rc")
+if ($LASTEXITCODE -ne 0) { throw "Icon resource build failed ($LASTEXITCODE)." }
+& $Zig c++ @cppFlags @hostSources $resource `
     -o (Join-Path $stage "FfxivCleanStream.exe") `
     "-Wl,--subsystem,windows" `
     -ld3d11 -ldxgi -luser32 -lgdi32 -lkernel32 -lole32 -lmmdevapi -luuid -lcomctl32 -lavrt -lshell32
 if ($LASTEXITCODE -ne 0) { throw "Host build failed ($LASTEXITCODE)." }
 
-& $Zig c++ @cppFlags (Join-Path $root $FcsGpuSelfTestSource) `
-    -o (Join-Path $stage "GpuShareSelfTest.exe") `
-    -ld3d11 -ldxgi -lole32
-if ($LASTEXITCODE -ne 0) { throw "Self-test build failed ($LASTEXITCODE)." }
-
-if ($RunSelfTest) {
-    & (Join-Path $stage "GpuShareSelfTest.exe")
-    if ($LASTEXITCODE -ne 0) {
-        throw "GPU sharing self-test failed ($LASTEXITCODE)."
-    }
-}
-
 # Promote only after every target has built (and, when requested, the staged
 # self-test has passed). BUILD-SHA256SUMS.txt is written last, so consumers can
 # detect an interrupted promotion instead of trusting a mixed binary set.
-$requiredArtifacts = @(
-    "FfxivCleanStream.exe",
-    "FfxivCleanStreamHook64.dll",
-    "FfxivCleanStreamHook64.lib",
-    "GpuShareSelfTest.exe"
-)
+# Developer self-tests now run only from tests/build_tests.ps1. Keep the
+# integrity manifest in out/production, separate from the runnable app folder.
+$requiredArtifacts = $runtimeArtifacts
 foreach ($artifact in $requiredArtifacts) {
     $stagedArtifact = Join-Path $stage $artifact
     if (-not (Test-Path -LiteralPath $stagedArtifact -PathType Leaf)) {
@@ -88,37 +114,31 @@ foreach ($artifact in $requiredArtifacts) {
     }
 }
 
-$promotionArtifacts = @($requiredArtifacts)
-foreach ($symbolFile in @(
-    "FfxivCleanStream.pdb",
-    "FfxivCleanStreamHook64.pdb",
-    "GpuShareSelfTest.pdb"
-)) {
-    if (Test-Path -LiteralPath (Join-Path $stage $symbolFile) -PathType Leaf) {
-        $promotionArtifacts += $symbolFile
-    }
+foreach ($developerFile in Get-ChildItem -LiteralPath $stage -File | Where-Object {
+    $runtimeArtifacts -notcontains $_.Name
+}) {
+    Copy-Item -LiteralPath $developerFile.FullName `
+        -Destination (Join-Path $production $developerFile.Name) -Force
 }
-foreach ($artifact in $promotionArtifacts) {
+foreach ($artifact in $requiredArtifacts) {
     Copy-Item -LiteralPath (Join-Path $stage $artifact) `
         -Destination (Join-Path $build $artifact) -Force
 }
 
-$runtimeArtifacts = @(
-    "FfxivCleanStream.exe",
-    "FfxivCleanStreamHook64.dll",
-    "FfxivCleanStreamHook64.lib",
-    "GpuShareSelfTest.exe"
-)
 $buildHashes = foreach ($artifact in $runtimeArtifacts) {
     $hash = (Get-FileHash -Algorithm SHA256 `
         -LiteralPath (Join-Path $build $artifact)).Hash.ToLowerInvariant()
     "$hash  $artifact"
 }
-$buildHashes | Set-Content -LiteralPath (Join-Path $build "BUILD-SHA256SUMS.txt") `
+$buildHashes | Set-Content -LiteralPath (Join-Path $production "BUILD-SHA256SUMS.txt") `
     -Encoding ascii
 
 # A failed build keeps its uniquely named stage for diagnosis, but no later
 # invocation reuses it. A successful build removes only its own stage.
-Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+$resolvedStage = [System.IO.Path]::GetFullPath($stage)
+if ([System.IO.Path]::GetDirectoryName($resolvedStage) -ne [System.IO.Path]::GetFullPath($stageRoot)) {
+    throw "Unexpected production staging path."
+}
+Remove-Item -LiteralPath $resolvedStage -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host "Built standalone clean-stream binaries in $build"

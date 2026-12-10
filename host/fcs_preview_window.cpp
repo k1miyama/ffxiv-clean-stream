@@ -4,6 +4,7 @@
 
 #include "fcs_controller.hpp"
 #include "fcs_preview_window.hpp"
+#include "fcs_resources.hpp"
 
 namespace fcs::host {
 namespace {
@@ -249,6 +250,10 @@ bool RegisterPreviewWindowClass(HINSTANCE instance) {
     windowClass.cbSize = sizeof(windowClass);
     windowClass.lpfnWndProc = PreviewWindowProc;
     windowClass.hInstance = instance;
+    windowClass.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(FCS_APP_ICON));
+    windowClass.hIconSm = static_cast<HICON>(LoadImageW(instance,
+        MAKEINTRESOURCEW(FCS_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     windowClass.hbrBackground =
         static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));

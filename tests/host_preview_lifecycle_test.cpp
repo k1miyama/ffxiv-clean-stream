@@ -93,7 +93,9 @@ bool VerifyLocalization() {
     }
     const struct { const wchar_t* english; const wchar_t* chinese; } messages[] = {
         {L"Could not get FFXIV's Direct3D 11 device.",
-         L"无法获取 FFXIV 的 Direct3D 11 设备。"},
+         L"无法读取游戏画面，请重新启动游戏后重试。"},
+        {L"Cannot connect to FFXIV. Right-click this app and choose 'Run as administrator', then try again.",
+         L"无法连接 FFXIV。请右键点击本应用，选择“以管理员身份运行”，然后重试。"},
         {L"All GPU-sharing paths failed. Game NT 0x80070001; game legacy 0x80070002; "
          L"host NT name 0x80070003; host NT handle 0x80070004; host legacy 0x80070005; "
          L"plain legacy 0x80070006.",
@@ -694,6 +696,10 @@ int main() {
         !(GetWindowLongPtrW(statusLabel, GWL_STYLE) & ES_READONLY) ||
         !ExpectResizable(control, L"control window") ||
         !ExpectResizable(preview, L"preview window") ||
+        !GetClassLongPtrW(control, GCLP_HICON) ||
+        !GetClassLongPtrW(control, GCLP_HICONSM) ||
+        !GetClassLongPtrW(preview, GCLP_HICON) ||
+        !GetClassLongPtrW(preview, GCLP_HICONSM) ||
         !ExpectPerMonitorV2(preview, L"initial preview")) {
         wprintf(L"FAIL: hidden UI controls were not created as expected\n");
         passed = false;
@@ -776,7 +782,7 @@ int main() {
     }
 
     if (!SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese) ||
-        !ExpectText(statusLabel, L"尚未连接游戏。点击“开始 / 继续”后，本应用才会连接 FFXIV。") ||
+        !ExpectText(statusLabel, L"点击“开始 / 继续”，即可打开共享画面。") ||
         !SwitchLanguage(control, controller, UiLanguage::English)) {
         passed = false;
     }
@@ -971,16 +977,16 @@ int main() {
     }
     if (!SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese) ||
         !ExpectText(GetDlgItem(control, 1019),
-            L"音频已就绪：2 个应用。混音电平：0%。本地预览已静音；直播音频保持开启。") ||
+            L"正在共享 2 个应用的声音。音量：0%。本地预览已静音，观众仍能听到声音。") ||
         !ExpectText(statusLabel,
             L"已就绪。请在 Discord 中共享“FFXIV Clean Stream”窗口。\r\n\r\n"
-            L"纯净画面帧数：12345    因忙碌丢弃的帧数：9\r\n"
-            L"帧复制提交的最长 CPU 耗时：25.0 微秒\r\n\r\n"
-            L"纯净画面正在传送到独立预览窗口。") ||
+            L"已获取画面：12345 帧    忙碌时跳过：9 帧\r\n"
+            L"画面处理最长耗时：25.0 微秒\r\n\r\n"
+            L"游戏画面已连接。") ||
         !ExpectCaptureControl(captureIpc, 0, false, L"language switch while streaming") ||
         !DispatchControlNotification(control, GetDlgItem(control, 1002), BN_CLICKED) ||
         g_audioRunning ||
-        !ExpectText(statusLabel, L"已暂停 GPU 帧复制。点击“开始 / 继续”可恢复捕获。") ||
+        !ExpectText(statusLabel, L"画面已暂停。点击“开始 / 继续”恢复。") ||
         !SwitchLanguage(control, controller, UiLanguage::English) ||
         !ExpectText(statusLabel, L"GPU frame copies are paused. Click Start / Resume to resume.") ||
         !ExpectCaptureControl(captureIpc, 1, false, L"language switch while paused")) {
@@ -1279,7 +1285,7 @@ int main() {
 
     if (!SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese) ||
         !ExpectText(statusLabel,
-            L"直播已结束，纯净画面预览窗口已关闭。点击“开始 / 继续”可重新打开。") ||
+            L"共享画面已关闭。点击“开始 / 继续”重新打开。") ||
         IsWindowEnabled(copyErrorButton) ||
         !ExpectCaptureControl(captureIpc, 1, false, L"language switch after End")) {
         wprintf(L"FAIL: ended status did not switch language immediately\n");

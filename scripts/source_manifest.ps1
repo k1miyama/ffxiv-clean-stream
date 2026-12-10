@@ -130,6 +130,7 @@ $FcsCaptureTestTargets = @(
         Source = "tests\host_preview_lifecycle_test.cpp"
         Output = "HostPreviewLifecycleTest.exe"
         LinkCaptureSupport = $false
+        AdditionalObjects = @("out\production\fcs_resources.res")
         AdditionalSources = @(
             "host\fcs_controller.cpp",
             "host\fcs_controller_audio.cpp",

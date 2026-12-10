@@ -10,7 +10,8 @@ $repo = Split-Path -Parent $PSScriptRoot
 Assert-FcsSourceManifest -Root $repo
 $Zig = Resolve-FcsZig -Root $repo -Requested $Zig
 
-$build = Join-Path $repo "build"
+$runtime = Join-Path $repo "build"
+$build = Join-Path $repo "out\tests"
 $minHook = Join-Path $repo "third_party\minhook"
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 
@@ -79,12 +80,10 @@ foreach ($header in $headerSources) {
 & (Join-Path $repo "build.ps1") -Zig $Zig
 if ($LASTEXITCODE) { throw "Production build failed ($LASTEXITCODE)." }
 
-$buildManifest = Join-Path $build "BUILD-SHA256SUMS.txt"
+$buildManifest = Join-Path $repo "out\production\BUILD-SHA256SUMS.txt"
 $expectedRuntimeArtifacts = @(
     "FfxivCleanStream.exe",
-    "FfxivCleanStreamHook64.dll",
-    "FfxivCleanStreamHook64.lib",
-    "GpuShareSelfTest.exe"
+    "FfxivCleanStreamHook64.dll"
 )
 $verifiedRuntimeArtifacts = @()
 foreach ($line in Get-Content -LiteralPath $buildManifest) {
@@ -96,7 +95,7 @@ foreach ($line in Get-Content -LiteralPath $buildManifest) {
         throw "Unexpected build checksum entry: $artifact"
     }
     $actual = (Get-FileHash -Algorithm SHA256 `
-        -LiteralPath (Join-Path $build $artifact)).Hash.ToLowerInvariant()
+        -LiteralPath (Join-Path $runtime $artifact)).Hash.ToLowerInvariant()
     if ($actual -ne $Matches[1]) {
         throw "Build artifact checksum mismatch: $artifact"
     }
@@ -108,6 +107,17 @@ $missingRuntimeArtifacts = @($expectedRuntimeArtifacts | Where-Object {
 if ($missingRuntimeArtifacts.Count) {
     throw "Build checksum manifest is incomplete: $($missingRuntimeArtifacts -join ', ')."
 }
+foreach ($artifact in $expectedRuntimeArtifacts) {
+    Copy-Item -LiteralPath (Join-Path $runtime $artifact) `
+        -Destination (Join-Path $build $artifact) -Force
+    $copied = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $build $artifact)).Hash
+    $original = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $runtime $artifact)).Hash
+    if ($copied -ne $original) { throw "Test runtime copy mismatch: $artifact" }
+}
+
+& $Zig c++ @cppFlags (Join-Path $repo $FcsGpuSelfTestSource) `
+    -ld3d11 -ldxgi -lole32 -o (Join-Path $build "GpuShareSelfTest.exe")
+if ($LASTEXITCODE) { throw "GPU developer self-test build failed ($LASTEXITCODE)." }
 
 $minHookObjects = @()
 foreach ($relativeSource in $FcsMinHookSources) {
@@ -155,6 +165,10 @@ foreach ($program in $FcsCaptureTestTargets) {
     $programLibraries = @($graphicsLibraries)
     if ($program.PSObject.Properties.Name -contains 'AdditionalLibraries') {
         $programLibraries += @($program.AdditionalLibraries)
+    }
+    if ($program.PSObject.Properties.Name -contains 'AdditionalObjects') {
+        $programSupportObjects += Resolve-FcsSourcePaths `
+            -Root $repo -RelativePaths @($program.AdditionalObjects)
     }
     $compileArguments = @('c++') + @($cppFlags) +
         @($resolvedProgramSources) + @($programSupportObjects) +

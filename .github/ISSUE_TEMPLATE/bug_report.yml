@@ -13,8 +13,8 @@ body:
     id: version
     attributes:
       label: FFXIV Clean Stream version
-      description: Copy the value from VERSION.txt in the folder you extracted.
-      placeholder: 0.1.7-standalone-prototype
+      description: Enter the release name you downloaded, or write Unknown.
+      placeholder: Release name or Unknown
     validations:
       required: true
 
@@ -30,27 +30,23 @@ body:
   - type: dropdown
     id: preview_resolution
     attributes:
-      label: Preview resolution
-      description: Which resolution was selected in FFXIV Clean Stream?
+      label: Preview window size
+      description: Which window size did you use?
       options:
+        - Match game
         - 1280 x 720
         - 1920 x 1080
+        - Custom
         - Not sure
     validations:
       required: true
 
-  - type: dropdown
+  - type: input
     id: frame_rate
     attributes:
-      label: Frame rate
-      description: Which frame rate was selected in FFXIV Clean Stream?
-      options:
-        - 15 FPS
-        - 30 FPS
-        - 60 FPS
-        - Not sure
-    validations:
-      required: true
+      label: Game frame rate (optional)
+      description: The app follows the game automatically. Enter the game's FPS if you know it.
+      placeholder: e.g. 60 FPS, or Unknown
 
   - type: checkboxes
     id: startup_order
@@ -59,8 +55,8 @@ body:
       description: Check each step you completed before the problem appeared.
       options:
         - label: I started FFXIV in DirectX 11 mode.
-        - label: I started MMOMinion and waited until its GUI was visible.
-        - label: I started FFXIV Clean Stream at the same permission level as FFXIV.
+        - label: I loaded my overlays and waited until they were visible.
+        - label: If access was denied, I reopened FFXIV Clean Stream using Run as administrator.
         - label: In Discord, I selected the window named "FFXIV Clean Stream", not FFXIV, the whole screen, or the controls window.
 
   - type: textarea

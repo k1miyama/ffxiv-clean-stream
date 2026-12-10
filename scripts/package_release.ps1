@@ -21,7 +21,8 @@ $release = if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
 } else {
     [System.IO.Path]::GetFullPath((Join-Path $root $OutputDirectory))
 }
-$stageRoot = Join-Path $build "package-staging"
+$packageOutput = Join-Path $root "out\packages"
+$stageRoot = Join-Path $packageOutput "staging"
 $stage = Join-Path $stageRoot ([Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $stageRoot | Out-Null
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -30,13 +31,11 @@ New-Item -ItemType Directory -Force -Path $release | Out-Null
 $packageFiles = @(
     [pscustomobject]@{ Source = "build\FfxivCleanStream.exe"; Destination = "FfxivCleanStream.exe" },
     [pscustomobject]@{ Source = "build\FfxivCleanStreamHook64.dll"; Destination = "FfxivCleanStreamHook64.dll" },
-    [pscustomobject]@{ Source = "build\GpuShareSelfTest.exe"; Destination = "GpuShareSelfTest.exe" },
     [pscustomobject]@{ Source = "LICENSE.txt"; Destination = "LICENSE.txt" },
     [pscustomobject]@{ Source = "third_party\minhook\LICENSE.txt"; Destination = "MinHook-LICENSE.txt" },
     [pscustomobject]@{ Source = "README.md"; Destination = "README.md" },
-    [pscustomobject]@{ Source = "RUN-FIRST.txt"; Destination = "RUN-FIRST.txt" },
-    [pscustomobject]@{ Source = "THIRD-PARTY-NOTICES.txt"; Destination = "THIRD-PARTY-NOTICES.txt" },
-    [pscustomobject]@{ Source = "VERSION.txt"; Destination = "VERSION.txt" }
+    [pscustomobject]@{ Source = "README.zh-CN.md"; Destination = "README.zh-CN.md" },
+    [pscustomobject]@{ Source = "THIRD-PARTY-NOTICES.txt"; Destination = "THIRD-PARTY-NOTICES.txt" }
 )
 
 foreach ($file in $packageFiles) {
@@ -56,25 +55,46 @@ $checksumLines = foreach ($file in $packageFiles) {
 $stagedManifest = Join-Path $stage "SHA256SUMS.txt"
 $checksumLines | Set-Content -LiteralPath $stagedManifest -Encoding ascii
 
-$expectedReleaseNames = @($packageFiles | ForEach-Object { $_.Destination }) +
-    @("SHA256SUMS.txt")
-$unexpectedReleaseFiles = @(Get-ChildItem -LiteralPath $release -File |
-    Where-Object { $expectedReleaseNames -notcontains $_.Name })
+$expectedReleaseNames = @($packageFiles | ForEach-Object { $_.Destination })
+$retiredReleaseNames = @("GpuShareSelfTest.exe", "RUN-FIRST.txt", "VERSION.txt", "SHA256SUMS.txt")
+$existingReleaseEntries = @(Get-ChildItem -LiteralPath $release -Force)
+$unexpectedReleaseFiles = @($existingReleaseEntries | Where-Object {
+    $_.PSIsContainer -or ($expectedReleaseNames -notcontains $_.Name -and
+        $retiredReleaseNames -notcontains $_.Name)
+})
 if ($unexpectedReleaseFiles.Count) {
     throw "Release contains unclassified files: $($unexpectedReleaseFiles.Name -join ', ')."
+}
+$retiredReleaseFiles = @($existingReleaseEntries | Where-Object {
+    $retiredReleaseNames -contains $_.Name
+})
+if ($retiredReleaseFiles.Count) {
+    $archive = Join-Path $root ("out\legacy-release-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $archive | Out-Null
+    foreach ($file in $retiredReleaseFiles) {
+        $source = [System.IO.Path]::GetFullPath($file.FullName)
+        $destination = [System.IO.Path]::GetFullPath((Join-Path $archive $file.Name))
+        if ([System.IO.Path]::GetDirectoryName($source) -ne [System.IO.Path]::GetFullPath($release) -or
+            [System.IO.Path]::GetDirectoryName($destination) -ne [System.IO.Path]::GetFullPath($archive)) {
+            throw "Unexpected retired release archive path."
+        }
+        Move-Item -LiteralPath $source -Destination $destination
+    }
+    Write-Host "Moved retired release files to $archive"
 }
 
 # Copy the manifest last. If promotion is interrupted, the previous manifest
 # will not match the mixed directory and verification will fail visibly.
+# The manifest is developer verification output, not part of the user folder.
 foreach ($file in $packageFiles) {
     Copy-Item -LiteralPath (Join-Path $stage $file.Destination) `
         -Destination (Join-Path $release $file.Destination) -Force
 }
-Copy-Item -LiteralPath $stagedManifest `
-    -Destination (Join-Path $release "SHA256SUMS.txt") -Force
+$manifest = Join-Path $packageOutput "SHA256SUMS.txt"
+Copy-Item -LiteralPath $stagedManifest -Destination $manifest -Force
 
 $seen = @()
-foreach ($line in Get-Content -LiteralPath (Join-Path $release "SHA256SUMS.txt")) {
+foreach ($line in Get-Content -LiteralPath $manifest) {
     if ($line -notmatch '^([0-9a-f]{64})  (.+)$') {
         throw "Malformed release checksum entry: $line"
     }
@@ -96,6 +116,10 @@ if ($missing.Count) {
 
 # A successful package removes only its own unique staging directory. Failed
 # stages remain available for diagnosis and are never reused by later runs.
-Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+$resolvedStage = [System.IO.Path]::GetFullPath($stage)
+if ([System.IO.Path]::GetDirectoryName($resolvedStage) -ne [System.IO.Path]::GetFullPath($stageRoot)) {
+    throw "Unexpected package staging path."
+}
+Remove-Item -LiteralPath $resolvedStage -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host "Packaged and verified release in $release"
