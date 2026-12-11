@@ -35,6 +35,9 @@ bool CaptureSession::Create(DWORD pid, HWND target) {
     }
     ipc_->controllerPid = GetCurrentProcessId();
     ipc_->targetHwnd = reinterpret_cast<uint64_t>(target);
+    InterlockedAnd(&ipc_->command,
+        ~(FCS_COMMAND_REJECT_PRODUCER_NT | FCS_COMMAND_REJECT_PRODUCER_LEGACY |
+          FCS_COMMAND_REJECT_PRODUCER_PLAIN));
     InterlockedExchange(&ipc_->captureFps, 0);
     InterlockedExchange(&ipc_->stopRequested, 0);
     InterlockedOr(&ipc_->command, FCS_COMMAND_RECREATE_RESOURCES);
@@ -55,6 +58,9 @@ void CaptureSession::RequestStop() {
 void CaptureSession::Resume() {
     if (!ipc_) return;
     ipc_->controllerPid = GetCurrentProcessId();
+    InterlockedAnd(&ipc_->command,
+        ~(FCS_COMMAND_REJECT_PRODUCER_NT | FCS_COMMAND_REJECT_PRODUCER_LEGACY |
+          FCS_COMMAND_REJECT_PRODUCER_PLAIN));
     InterlockedExchange(&ipc_->captureFps, 0);
     InterlockedExchange(&ipc_->stopRequested, 0);
     InterlockedOr(&ipc_->command, FCS_COMMAND_RECREATE_RESOURCES);
@@ -112,6 +118,13 @@ bool CaptureSession::ReadStableMetadata(StableMetadata& out) const {
         out.resourceRequestId = ipc_->resourceRequestId;
         out.requestedHostMode =
             static_cast<FcsSharingMode>(ipc_->hostRequestedSharingMode);
+        out.sampleCount = ipc_->sampleCount;
+        out.producerNt = {ipc_->producerNtStage, ipc_->producerNtError};
+        out.producerLegacy = {ipc_->producerLegacyStage, ipc_->producerLegacyError};
+        out.hostNtName = {ipc_->hostNtNamePathStage, ipc_->hostNtNamePathError};
+        out.hostNtHandle = {ipc_->hostNtHandlePathStage, ipc_->hostNtHandlePathError};
+        out.hostLegacy = {ipc_->hostLegacyPathStage, ipc_->hostLegacyPathError};
+        out.producerPlain = {ipc_->producerPlainStage, ipc_->producerPlainError};
         for (UINT i = 0; i < FCS_SLOT_COUNT; ++i) {
             lstrcpynW(out.names[i], ipc_->sharedNames[i], 96);
             out.handles[i] = ipc_->sharedHandles[i];
@@ -125,7 +138,8 @@ bool CaptureSession::ReadStableMetadata(StableMetadata& out) const {
             }
             for (UINT i = 0; i < FCS_SLOT_COUNT; ++i) {
                 if ((out.sharingMode == FCS_SHARING_NT_NAME ||
-                     out.sharingMode == FCS_SHARING_HOST_NT_NAME) &&
+                     out.sharingMode == FCS_SHARING_HOST_NT_NAME ||
+                     out.sharingMode == FCS_SHARING_READBACK_MEMORY) &&
                     !out.names[i][0]) {
                     return false;
                 }
@@ -141,13 +155,15 @@ bool CaptureSession::ReadStableMetadata(StableMetadata& out) const {
                 out.sharingMode != FCS_SHARING_HOST_NT_NAME &&
                 out.sharingMode != FCS_SHARING_HOST_LEGACY_HANDLE &&
                 out.sharingMode != FCS_SHARING_LEGACY_PLAIN_HANDLE &&
+                out.sharingMode != FCS_SHARING_READBACK_MEMORY &&
                 out.sharingMode != FCS_SHARING_HOST_REQUEST) {
                 return false;
             }
             if ((out.sharingMode == FCS_SHARING_HOST_REQUEST ||
                  out.sharingMode == FCS_SHARING_HOST_NT_NAME ||
                  out.sharingMode == FCS_SHARING_HOST_LEGACY_HANDLE ||
-                 out.sharingMode == FCS_SHARING_LEGACY_PLAIN_HANDLE) &&
+                 out.sharingMode == FCS_SHARING_LEGACY_PLAIN_HANDLE ||
+                 out.sharingMode == FCS_SHARING_READBACK_MEMORY) &&
                 !out.resourceRequestId) {
                 return false;
             }
@@ -204,7 +220,8 @@ bool CaptureSession::PublishPlainAck(UINT slot, LONG64 sequence,
     if (slot >= FCS_SLOT_COUNT || !ipc_ ||
         ipc_->controllerPid != GetCurrentProcessId() ||
         ipc_->resourceRequestId != ringId ||
-        ipc_->sharingMode != FCS_SHARING_LEGACY_PLAIN_HANDLE ||
+        (ipc_->sharingMode != FCS_SHARING_LEGACY_PLAIN_HANDLE &&
+         ipc_->sharingMode != FCS_SHARING_READBACK_MEMORY) ||
         ipc_->slotSequence[slot] != sequence) {
         return false;
     }
@@ -220,6 +237,24 @@ void CaptureSession::RequestResourceRecreate() {
     if (ipc_) {
         InterlockedOr(&ipc_->command, FCS_COMMAND_RECREATE_RESOURCES);
     }
+}
+
+void CaptureSession::RejectSharedResources(const StableMetadata& failed) {
+    if (!ipc_ || ipc_->controllerPid != GetCurrentProcessId() ||
+        ipc_->generation != failed.generation ||
+        ipc_->sharingMode != failed.sharingMode) return;
+    LONG command = FCS_COMMAND_RECREATE_RESOURCES;
+    if (failed.sharingMode == FCS_SHARING_NT_NAME) {
+        command |= FCS_COMMAND_REJECT_PRODUCER_NT;
+    } else if (failed.sharingMode == FCS_SHARING_LEGACY_HANDLE) {
+        command |= FCS_COMMAND_REJECT_PRODUCER_LEGACY;
+    } else if (failed.sharingMode == FCS_SHARING_LEGACY_PLAIN_HANDLE) {
+        command |= FCS_COMMAND_REJECT_PRODUCER_PLAIN;
+    }
+    // Policy and recreation are published together. A concurrent resize may
+    // retain this conservative preference, but resource metadata stays solely
+    // producer-owned and explicit Resume permits the normal paths again.
+    InterlockedOr(&ipc_->command, command);
 }
 
 } // namespace fcs::host

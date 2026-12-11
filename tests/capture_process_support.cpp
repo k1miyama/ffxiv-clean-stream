@@ -99,10 +99,34 @@ bool InjectHook(DWORD pid, const wchar_t* dllPath) {
 
 bool LaunchHiddenSyntheticGame(PROCESS_INFORMATION& processInfo) {
     wchar_t gamePath[MAX_PATH]{};
-    if (!BuildSiblingPath(gamePath, MAX_PATH, L"SyntheticD3D11Game.exe")) {
+    // A separate fixture directory lets only the synthetic game use an
+    // alternate graphics runtime while the test's real preview remains native.
+    SetLastError(ERROR_SUCCESS);
+    const DWORD configured = GetEnvironmentVariableW(
+        L"FCS_TEST_GAME_PATH", gamePath, _countof(gamePath));
+    if (configured >= _countof(gamePath)) {
+        wprintf(L"FAIL: FCS_TEST_GAME_PATH exceeds the fixture path buffer\n");
         return false;
     }
-    if (GetFileAttributesW(gamePath) == INVALID_FILE_ATTRIBUTES) {
+    if (configured) {
+        const bool absolute = (gamePath[0] && gamePath[1] == L':' &&
+            (gamePath[2] == L'\\' || gamePath[2] == L'/')) ||
+            (gamePath[0] == L'\\' && gamePath[1] == L'\\');
+        const wchar_t* filename = wcsrchr(gamePath, L'\\');
+        const wchar_t* alternate = wcsrchr(gamePath, L'/');
+        if (alternate && (!filename || alternate > filename)) filename = alternate;
+        if (!absolute || !filename ||
+            _wcsicmp(filename + 1, L"SyntheticD3D11Game.exe") != 0) {
+            wprintf(L"FAIL: FCS_TEST_GAME_PATH must name an absolute synthetic fixture EXE\n");
+            return false;
+        }
+    } else {
+        const DWORD error = GetLastError();
+        if ((error != ERROR_SUCCESS && error != ERROR_ENVVAR_NOT_FOUND) ||
+            !BuildSiblingPath(gamePath, MAX_PATH, L"SyntheticD3D11Game.exe")) return false;
+    }
+    const DWORD attributes = GetFileAttributesW(gamePath);
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
         wprintf(L"FAIL: SyntheticD3D11Game.exe is missing beside this test\n");
         return false;
     }

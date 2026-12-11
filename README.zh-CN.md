@@ -53,7 +53,7 @@
 
 - **仍然看到悬浮界面：** 确认共享或录屏软件捕获的是 **FFXIV Clean Stream**。重启 FFXIV，等悬浮界面显示后，再启动本工具。
 - **没有声音：** 检查勾选的应用，完成 VB-CABLE 安装，并在共享或录屏软件中打开 Clean Stream 的音频采集。
-- **出现错误：** 点击 **复制错误**，把内容粘贴到 [问题反馈](https://github.com/k1miyama/ffxiv-clean-stream/issues/new/choose) 中。
+- **出现错误：** 点击 **复制错误**，把内容粘贴到 [问题反馈](https://github.com/k1miyama/ffxiv-clean-stream/issues/new/choose) 中。如果是画面捕获错误，也可以点击 **保存错误**，选择保存位置，再把 `.txt` 报告作为附件发送。
 
 ## 更新
 

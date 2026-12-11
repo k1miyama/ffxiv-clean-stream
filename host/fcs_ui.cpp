@@ -28,6 +28,7 @@ constexpr int IDC_AUDIO_HINT = 1016;
 constexpr int IDC_AUDIO_STATUS = 1019;
 constexpr int IDC_MUTE_LOCAL_PREVIEW = 1020;
 constexpr int IDC_AUDIO_SETUP = 1021;
+constexpr int IDC_SAVE_ERROR = 1022;
 constexpr UINT_PTR STATUS_TIMER = 1;
 
 HostController* ControllerForWindow(HWND window);
@@ -122,7 +123,10 @@ void LayoutControls(HWND window) {
     }
     y += ((3 + columns - 1) / columns) * 46;
     const int utilityWidth = (width - gap) / 2;
-    MoveControl(window, IDC_COPY_ERROR, margin, y, utilityWidth, 34);
+    const int errorButtonWidth = (utilityWidth - gap) / 2;
+    MoveControl(window, IDC_COPY_ERROR, margin, y, errorButtonWidth, 34);
+    MoveControl(window, IDC_SAVE_ERROR, margin + errorButtonWidth + gap, y,
+                utilityWidth - errorButtonWidth - gap, 34);
     MoveControl(window, IDC_WINDOW_SIZE, margin + utilityWidth + gap, y,
                 utilityWidth, 170);
     y += 46 + 8;
@@ -251,6 +255,12 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
             reinterpret_cast<HMENU>(IDC_COPY_ERROR), instance, nullptr);
         SendMessageW(copyError, WM_SETFONT,
                      reinterpret_cast<WPARAM>(font), TRUE);
+        HWND saveError = CreateWindowExW(
+            0, L"BUTTON", L"Save error",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_DISABLED, 464, 140, 198, 34, window,
+            reinterpret_cast<HMENU>(IDC_SAVE_ERROR), instance, nullptr);
+        SendMessageW(saveError, WM_SETFONT,
+                     reinterpret_cast<WPARAM>(font), TRUE);
         HWND windowSize = CreateWindowExW(
             0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
             18, 184, 198, 170, window,
@@ -310,7 +320,7 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
         SendMessageW(statusLabel, WM_SETFONT,
                      reinterpret_cast<WPARAM>(font), TRUE);
         if (controller) {
-            controller->BindControls(statusLabel, copyError);
+            controller->BindControls(statusLabel, copyError, saveError);
             controller->BindAudioControls(audioStatus);
             controller->RefreshAudioSources();
             ApplyLanguage(window, *controller);
@@ -352,6 +362,9 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
         if (LOWORD(wParam) == IDC_COPY_ERROR &&
             HIWORD(wParam) == BN_CLICKED) {
             controller->CopyErrorToClipboard();
+        }
+        if (LOWORD(wParam) == IDC_SAVE_ERROR && HIWORD(wParam) == BN_CLICKED) {
+            controller->SaveErrorToFile();
         }
         if (LOWORD(wParam) == IDC_AUDIO_REFRESH && HIWORD(wParam) == BN_CLICKED) {
             controller->RefreshAudioSources();

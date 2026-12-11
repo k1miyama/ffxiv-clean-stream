@@ -117,6 +117,9 @@ bool PublishNewResources(IDXGISwapChain* swap, const D3D11_TEXTURE2D_DESC& sourc
     sharedDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
                            D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
 
+    if (g_ipcState.ipc->command & FCS_COMMAND_REJECT_PRODUCER_PLAIN) {
+        return ActivateReadbackFallback();
+    }
     if (g_captureState.preferPlainLegacy) {
         return ActivatePlainLegacyFallback();
     }
@@ -124,12 +127,18 @@ bool PublishNewResources(IDXGISwapChain* swap, const D3D11_TEXTURE2D_DESC& sourc
     wchar_t resourceNames[FCS_SLOT_COUNT][96]{};
     uint64_t legacyHandles[FCS_SLOT_COUNT]{};
     FcsSharingMode sharingMode = FCS_SHARING_NONE;
+    const LONG commands = g_ipcState.ipc->command;
     const bool forceHostResources =
-        (g_ipcState.ipc->command & FCS_COMMAND_FORCE_HOST_RESOURCES) != 0;
+        (commands & (FCS_COMMAND_FORCE_HOST_RESOURCES |
+                     FCS_COMMAND_REJECT_PRODUCER_LEGACY)) != 0;
+    // Creation alone does not prove the preview can open a shared texture.
+    // Keep its rejected paths skipped until the controller starts a new attempt.
+    const bool skipProducerNt = forceHostResources ||
+        (commands & FCS_COMMAND_REJECT_PRODUCER_NT) != 0;
     g_captureState.ntCreateStage = FCS_RESOURCE_STAGE_NONE;
     g_captureState.legacyCreateStage = FCS_RESOURCE_STAGE_NONE;
     g_captureState.legacyCreateError = S_OK;
-    g_captureState.ntCreateError = forceHostResources ? E_NOTIMPL :
+    g_captureState.ntCreateError = skipProducerNt ? E_NOTIMPL :
         CreateNtSharedRing(sharedDesc, resourceNames, g_captureState.ntCreateStage);
     if (SUCCEEDED(g_captureState.ntCreateError)) {
         sharingMode = FCS_SHARING_NT_NAME;
@@ -247,7 +256,8 @@ bool EnsureCaptureResources(IDXGISwapChain* swap, const D3D11_TEXTURE2D_DESC& de
                g_captureState.sharingMode == FCS_SHARING_LEGACY_HANDLE ||
                g_captureState.sharingMode == FCS_SHARING_HOST_NT_NAME ||
                g_captureState.sharingMode == FCS_SHARING_HOST_LEGACY_HANDLE ||
-               g_captureState.sharingMode == FCS_SHARING_LEGACY_PLAIN_HANDLE;
+               g_captureState.sharingMode == FCS_SHARING_LEGACY_PLAIN_HANDLE ||
+               g_captureState.sharingMode == FCS_SHARING_READBACK_MEMORY;
     }
     InvalidatePublishedResources();
     if (PublishNewResources(swap, desc)) return true;

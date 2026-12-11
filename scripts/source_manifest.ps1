@@ -18,6 +18,7 @@ $FcsHostSources = @(
     "host\fcs_ui.cpp",
     "host\fcs_localization.cpp",
     "host\fcs_clipboard.cpp",
+    "host\fcs_capture_diagnostics.cpp",
     "host\fcs_preview_window.cpp",
     "host\fcs_controller.cpp",
     "host\fcs_controller_audio.cpp",
@@ -27,7 +28,8 @@ $FcsHostSources = @(
     "host\fcs_target.cpp",
     "host\fcs_session.cpp",
     "host\fcs_preview_resources.cpp",
-    "host\fcs_preview_frames.cpp"
+    "host\fcs_preview_frames.cpp",
+    "host\fcs_preview_readback.cpp"
 )
 
 $FcsHookSources = @(
@@ -38,6 +40,7 @@ $FcsHookSources = @(
     "hook\fcs_resource_negotiation.cpp",
     "hook\fcs_capture_resources.cpp",
     "hook\fcs_frame_capture.cpp",
+    "hook\fcs_readback_transport.cpp",
     "hook\fcs_swapchain_hooks.cpp",
     "hook\fcs_worker.cpp"
 )
@@ -102,6 +105,12 @@ $FcsCaptureTestTargets = @(
     [pscustomobject]@{
         Source = "tests\capture_e2e_test.cpp"
         Output = "CaptureE2ETest.exe"
+        AdditionalSources = @(
+            "host\fcs_session.cpp",
+            "host\fcs_preview_resources.cpp",
+            "host\fcs_preview_frames.cpp",
+            "host\fcs_preview_readback.cpp"
+        )
     },
     [pscustomobject]@{
         Source = "tests\capture_late_rehook_test.cpp"
@@ -122,7 +131,8 @@ $FcsCaptureTestTargets = @(
         AdditionalSources = @(
             "host\fcs_session.cpp",
             "host\fcs_preview_resources.cpp",
-            "host\fcs_preview_frames.cpp"
+            "host\fcs_preview_frames.cpp",
+            "host\fcs_preview_readback.cpp"
         )
         AdditionalLibraries = @("-lgdi32", "-lole32")
     },
@@ -137,12 +147,14 @@ $FcsCaptureTestTargets = @(
             "host\fcs_ui.cpp",
             "host\fcs_localization.cpp",
             "host\fcs_clipboard.cpp",
+            "host\fcs_capture_diagnostics.cpp",
             "host\fcs_preview_window.cpp",
             "host\fcs_session.cpp",
             "host\fcs_preview_resources.cpp",
-            "host\fcs_preview_frames.cpp"
+            "host\fcs_preview_frames.cpp",
+            "host\fcs_preview_readback.cpp"
         )
-        AdditionalLibraries = @("-lgdi32", "-lole32", "-lcomctl32", "-lshell32")
+        AdditionalLibraries = @("-lgdi32", "-lole32", "-lcomctl32", "-lshell32", "-lversion", "-lcomdlg32")
     }
 )
 
@@ -158,6 +170,9 @@ $FcsTestRuns = @(
     [pscustomobject]@{ Output = "CaptureE2ETest.exe"; Arguments = @() },
     [pscustomobject]@{ Output = "CaptureE2ETest.exe"; Arguments = @("--host-nt-handle") },
     [pscustomobject]@{ Output = "CaptureE2ETest.exe"; Arguments = @("--host-legacy") },
+    [pscustomobject]@{ Output = "CaptureE2ETest.exe"; Arguments = @("--viewer-nt-fallback") },
+    [pscustomobject]@{ Output = "CaptureE2ETest.exe"; Arguments = @("--viewer-producer-fallback") },
+    [pscustomobject]@{ Output = "CaptureE2ETest.exe"; Arguments = @("--readback-fallback") },
     [pscustomobject]@{ Output = "CapturePlainLegacyTest.exe"; Arguments = @() },
     [pscustomobject]@{ Output = "CaptureLateRehookTest.exe"; Arguments = @() },
     [pscustomobject]@{ Output = "CapturePerfTest.exe"; Arguments = @() }

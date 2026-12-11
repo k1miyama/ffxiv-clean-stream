@@ -10,6 +10,11 @@
 
 namespace fcs::host {
 
+struct SharedResourceAttempt {
+    uint32_t stage = FCS_RESOURCE_STAGE_NONE;
+    LONG error = S_OK;
+};
+
 struct StableMetadata {
     LONG64 generation;
     wchar_t names[FCS_SLOT_COUNT][96];
@@ -21,6 +26,13 @@ struct StableMetadata {
     DXGI_FORMAT format;
     LONG64 resourceRequestId;
     FcsSharingMode requestedHostMode;
+    UINT sampleCount;
+    SharedResourceAttempt producerNt;
+    SharedResourceAttempt producerLegacy;
+    SharedResourceAttempt hostNtName;
+    SharedResourceAttempt hostNtHandle;
+    SharedResourceAttempt hostLegacy;
+    SharedResourceAttempt producerPlain;
 };
 
 struct HostResourceResponse {
@@ -51,6 +63,7 @@ public:
     bool PublishHostResponse(const HostResourceResponse& response);
     bool PublishPlainAck(UINT slot, LONG64 sequence, LONG64 ringId);
     void RequestResourceRecreate();
+    void RejectSharedResources(const StableMetadata& failed);
 
     FcsIpcV1* Data() const { return ipc_; }
     DWORD TargetPid() const { return targetPid_; }

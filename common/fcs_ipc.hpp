@@ -4,7 +4,8 @@
 #include <stdint.h>
 
 static constexpr uint32_t FCS_MAGIC = 0x35534346u; // "FCS5"
-static constexpr uint16_t FCS_VERSION = 5;
+// Keep the family marker; the version and object namespace reject older hooks.
+static constexpr uint16_t FCS_VERSION = 6;
 static constexpr uint32_t FCS_SLOT_COUNT = 3;
 
 enum FcsSharingMode : uint32_t {
@@ -25,6 +26,9 @@ enum FcsSharingMode : uint32_t {
     // fields below guarantee that a slot is never reused while either GPU is
     // still touching it.
     FCS_SHARING_LEGACY_PLAIN_HANDLE = 6,
+    // Completed CPU-readable frames live in named page-file mappings. The
+    // producer keeps each published slot immutable until its exact frame ACK.
+    FCS_SHARING_READBACK_MEMORY = 7,
 };
 
 enum FcsState : LONG {
@@ -59,6 +63,21 @@ enum FcsCommand : LONG {
     // Test-only fault injection: reject the controller-owned legacy keyed
     // ring so the producer-created plain legacy fallback is exercised.
     FCS_COMMAND_TEST_REJECT_HOST_LEGACY = 32,
+    // The controller rejects producer-owned sharing that it cannot open.
+    // These preferences survive automatic recreation and resize; an explicit
+    // Start / Resume clears them before requesting a fresh attempt.
+    FCS_COMMAND_REJECT_PRODUCER_NT = 64,
+    FCS_COMMAND_REJECT_PRODUCER_LEGACY = 128,
+    // Test-only driver fault: reject the preview's producer-owned NT name
+    // opens while allowing the producer to create and publish real NT textures.
+    FCS_COMMAND_TEST_REJECT_VIEWER_NT_NAME = 256,
+    // Test-only driver fault for the preview opening producer-owned keyed
+    // legacy textures. Host-owned and final plain sharing remain real.
+    FCS_COMMAND_TEST_REJECT_VIEWER_LEGACY = 512,
+    // The preview could not import even the ordinary legacy textures. Keep
+    // readback selected across automatic resize; explicit Resume clears it.
+    FCS_COMMAND_REJECT_PRODUCER_PLAIN = 1024,
+    FCS_COMMAND_TEST_REJECT_VIEWER_PLAIN = 2048,
 };
 
 enum FcsResourceStage : uint32_t {
@@ -162,13 +181,13 @@ struct alignas(64) FcsIpcV1 {
 static_assert(sizeof(FcsIpcV1) < 4096, "IPC structure must fit in one mapping page");
 
 inline void FcsMappingName(wchar_t* output, DWORD pid) {
-    wsprintfW(output, L"Local\\FCS5.Control.%lu", static_cast<unsigned long>(pid));
+    wsprintfW(output, L"Local\\FCS6.Control.%lu", static_cast<unsigned long>(pid));
 }
 
 inline void FcsReadyEventName(wchar_t* output, DWORD pid) {
-    wsprintfW(output, L"Local\\FCS5.Ready.%lu", static_cast<unsigned long>(pid));
+    wsprintfW(output, L"Local\\FCS6.Ready.%lu", static_cast<unsigned long>(pid));
 }
 
 inline void FcsFrameEventName(wchar_t* output, DWORD pid) {
-    wsprintfW(output, L"Local\\FCS5.Frame.%lu", static_cast<unsigned long>(pid));
+    wsprintfW(output, L"Local\\FCS6.Frame.%lu", static_cast<unsigned long>(pid));
 }

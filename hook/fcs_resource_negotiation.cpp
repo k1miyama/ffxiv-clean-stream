@@ -57,8 +57,7 @@ bool ActivatePlainLegacyFallback() {
         g_ipcState.ipc->hostNtHandlePathStage = g_captureState.hostNtHandlePathStage;
         g_ipcState.ipc->hostLegacyPathStage = g_captureState.hostLegacyPathStage;
         EndMetadataWrite();
-        SetHostFallbackError();
-        return false;
+        return ActivateReadbackFallback();
     }
 
     LARGE_INTEGER now{};

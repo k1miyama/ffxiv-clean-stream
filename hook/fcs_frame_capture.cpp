@@ -2,9 +2,8 @@
 #include "fcs_recreate_policy.hpp"
 
 namespace fcs::hook {
-namespace {
 
-bool HasExactPlainAck(UINT slot, LONG64 sequence, LONG64 ringId) {
+bool HasExactFrameAck(UINT slot, LONG64 sequence, LONG64 ringId) {
     const LONG64 firstSequence = g_ipcState.ipc->slotAckSequence[slot];
     MemoryBarrier();
     const LONG64 ackRingId = g_ipcState.ipc->slotAckRingId[slot];
@@ -14,6 +13,35 @@ bool HasExactPlainAck(UINT slot, LONG64 sequence, LONG64 ringId) {
            ackRingId == ringId;
 }
 
+namespace {
+
+void RecordCaptureCpuTime(LONG64 started) {
+    LARGE_INTEGER ended{};
+    QueryPerformanceCounter(&ended);
+    const LONG64 elapsed = ended.QuadPart - started;
+    LONG64 observed = g_ipcState.ipc->hookCpuTicksMax;
+    while (elapsed > observed &&
+           InterlockedCompareExchange64(&g_ipcState.ipc->hookCpuTicksMax,
+                                         elapsed, observed) != observed) {
+        observed = g_ipcState.ipc->hookCpuTicksMax;
+    }
+}
+
+class ReadbackCpuMeasurement final {
+public:
+    ReadbackCpuMeasurement()
+        : active_(g_captureState.sharingMode == FCS_SHARING_READBACK_MEMORY) {
+        if (active_) QueryPerformanceCounter(&started_);
+    }
+    ~ReadbackCpuMeasurement() {
+        if (active_) RecordCaptureCpuTime(started_.QuadPart);
+    }
+
+private:
+    bool active_;
+    LARGE_INTEGER started_{};
+};
+
 bool PollPlainProducerQueries(const LARGE_INTEGER& now) {
     if (g_captureState.sharingMode != FCS_SHARING_LEGACY_PLAIN_HANDLE) return true;
 
@@ -21,7 +49,7 @@ bool PollPlainProducerQueries(const LARGE_INTEGER& now) {
 
     for (UINT slot = 0; slot < FCS_SLOT_COUNT; ++slot) {
         if (g_captureState.plainSlotStates[slot] == PLAIN_SLOT_PUBLISHED &&
-            HasExactPlainAck(slot, g_captureState.plainSlotSequences[slot],
+            HasExactFrameAck(slot, g_captureState.plainSlotSequences[slot],
                              g_captureState.plainSlotRingIds[slot])) {
             g_captureState.plainSlotStates[slot] = PLAIN_SLOT_FREE;
         }
@@ -95,6 +123,7 @@ PendingFrame TryCopyCleanFrame(IDXGISwapChain* swap) {
     if (!g_ipcState.ipc || g_ipcState.ipc->stopRequested) return result;
     if (g_captureState.hostFallbackTerminal &&
         !(g_ipcState.ipc->command & FCS_COMMAND_RECREATE_RESOURCES)) return result;
+    ReadbackCpuMeasurement readbackCpu;
 
     LARGE_INTEGER now{};
     QueryPerformanceCounter(&now);
@@ -102,6 +131,7 @@ PendingFrame TryCopyCleanFrame(IDXGISwapChain* swap) {
     // one native-resolution copy; a busy ring drops work instead of making
     // the game wait for the consumer.
     if (!PollPlainProducerQueries(now)) return result;
+    if (!PollReadbackFrames(now)) return result;
     InterlockedExchange64(&g_ipcState.ipc->presentCount, g_captureState.presentCounter);
     const bool coldRecreate = BypassResourceRetryForColdRecreate(
         (g_ipcState.ipc->command & FCS_COMMAND_RECREATE_RESOURCES) != 0,
@@ -127,10 +157,13 @@ PendingFrame TryCopyCleanFrame(IDXGISwapChain* swap) {
     bool mutexInvalid = false;
     const bool plainLegacy =
         g_captureState.sharingMode == FCS_SHARING_LEGACY_PLAIN_HANDLE;
+    const bool readback =
+        g_captureState.sharingMode == FCS_SHARING_READBACK_MEMORY;
+    const bool asynchronousCopy = plainLegacy || readback;
     for (UINT attempt = 0; attempt < FCS_SLOT_COUNT; ++attempt) {
         const LONG slot = (g_captureState.nextSlot + static_cast<LONG>(attempt)) %
                           static_cast<LONG>(FCS_SLOT_COUNT);
-        if (plainLegacy) {
+        if (asynchronousCopy) {
             if (g_captureState.plainSlotStates[slot] == PLAIN_SLOT_FREE) {
                 chosen = slot;
                 break;
@@ -147,7 +180,7 @@ PendingFrame TryCopyCleanFrame(IDXGISwapChain* swap) {
     if (chosen < 0) {
         InterlockedIncrement64(&g_ipcState.ipc->busyDropped);
         backBuffer->Release();
-        if (!plainLegacy && mutexInvalid) {
+        if (!asynchronousCopy && mutexInvalid) {
             InvalidatePublishedResources();
             ReleaseCaptureResources();
             g_captureState.resourceRetryAfterQpc = now.QuadPart + (g_captureState.qpcFrequency.QuadPart * 2);
@@ -158,20 +191,25 @@ PendingFrame TryCopyCleanFrame(IDXGISwapChain* swap) {
 
     LARGE_INTEGER cpuStart{};
     QueryPerformanceCounter(&cpuStart);
-    if (plainLegacy) {
+    if (asynchronousCopy) {
         // Retire the acknowledged frame before touching its texture again. A
         // controller viewer recreated within the same metadata generation can
         // therefore never mistake the old sequence for the in-flight copy.
         InterlockedExchange64(&g_ipcState.ipc->slotSequence[chosen], 0);
         InterlockedCompareExchange(&g_ipcState.ipc->latestSlot, -1, chosen);
     }
-    if (desc.SampleDesc.Count > 1) {
+    if (readback && desc.SampleDesc.Count > 1) {
+        g_captureState.context->ResolveSubresource(g_captureState.readbackResolve,
+            0, backBuffer, 0, g_captureState.transportFormat);
+        g_captureState.context->CopyResource(g_captureState.sharedTextures[chosen],
+                                             g_captureState.readbackResolve);
+    } else if (desc.SampleDesc.Count > 1) {
         g_captureState.context->ResolveSubresource(g_captureState.sharedTextures[chosen], 0, backBuffer, 0,
                                       g_captureState.transportFormat);
     } else {
         g_captureState.context->CopyResource(g_captureState.sharedTextures[chosen], backBuffer);
     }
-    if (plainLegacy) {
+    if (asynchronousCopy) {
         const LONG64 sequence = InterlockedIncrement64(&g_captureState.sequence);
         g_captureState.plainSlotSequences[chosen] = sequence;
         g_captureState.plainSlotRingIds[chosen] = g_ipcState.ipc->resourceRequestId;
@@ -192,17 +230,10 @@ PendingFrame TryCopyCleanFrame(IDXGISwapChain* swap) {
         return result;
     }
 
-    LARGE_INTEGER cpuEnd{};
-    QueryPerformanceCounter(&cpuEnd);
-    const LONG64 elapsed = cpuEnd.QuadPart - cpuStart.QuadPart;
-    LONG64 observed = g_ipcState.ipc->hookCpuTicksMax;
-    while (elapsed > observed &&
-           InterlockedCompareExchange64(&g_ipcState.ipc->hookCpuTicksMax, elapsed, observed) != observed) {
-        observed = g_ipcState.ipc->hookCpuTicksMax;
-    }
+    RecordCaptureCpuTime(cpuStart.QuadPart);
 
     g_captureState.nextSlot = (chosen + 1) % static_cast<LONG>(FCS_SLOT_COUNT);
-    if (plainLegacy) return result;
+    if (asynchronousCopy) return result;
     result.copied = true;
     result.slot = chosen;
     result.sequence = InterlockedIncrement64(&g_captureState.sequence);

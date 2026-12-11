@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include "fcs_localization.hpp"
+#include "fcs_capture_diagnostics.hpp"
 #include "fcs_preview.hpp"
 #include "fcs_session.hpp"
 #include "fcs_status.hpp"
@@ -19,14 +20,15 @@ enum class PreviewWindowSize { MatchGame, FullHd, Hd, Custom };
 class HostController final {
 public:
     explicit HostController(HINSTANCE instance);
-    HostController(HINSTANCE instance, ClipboardWriter clipboardWriter);
+    HostController(HINSTANCE instance, ClipboardWriter clipboardWriter,
+                   ErrorReportPathChooser reportPathChooser = nullptr);
     ~HostController();
 
     HostController(const HostController&) = delete;
     HostController& operator=(const HostController&) = delete;
 
     void BindPreviewWindow(HWND window);
-    void BindControls(HWND statusLabel, HWND copyErrorButton);
+    void BindControls(HWND statusLabel, HWND copyErrorButton, HWND saveErrorButton);
     void BindAudioControls(HWND audioStatusLabel);
     const AudioAppList& AudioSources() const { return audioSources_; }
     void RefreshAudioSources();
@@ -42,6 +44,7 @@ public:
     void PauseCapture();
     void EndCapture();
     void CopyErrorToClipboard();
+    void SaveErrorToFile();
     void SetLanguage(UiLanguage language);
     UiLanguage Language() const { return language_; }
     void Tick();
@@ -68,6 +71,7 @@ private:
                    const wchar_t* chinese = nullptr);
     void SetPreviewError(const wchar_t* english, const wchar_t* chinese = nullptr);
     void RefreshStatusText();
+    void BuildErrorReport(wchar_t* report, size_t reportChars);
     void CloseSession();
     void ClosePreviewWindow();
     bool EnsurePreviewWindow();
@@ -80,6 +84,7 @@ private:
 
     HINSTANCE instance_ = nullptr;
     ClipboardWriter clipboardWriter_ = nullptr;
+    ErrorReportPathChooser reportPathChooser_ = nullptr;
     CaptureSession session_;
     PreviewRenderer preview_;
     AudioMixer audio_;
@@ -95,6 +100,7 @@ private:
     HWND previewWindow_ = nullptr;
     HWND statusLabel_ = nullptr;
     HWND copyErrorButton_ = nullptr;
+    HWND saveErrorButton_ = nullptr;
     wchar_t copyableError_[2048]{};
     wchar_t statusEnglish_[2048]{};
     wchar_t statusChinese_[2048]{};

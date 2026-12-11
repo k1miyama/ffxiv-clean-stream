@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <d3d11.h>
+#include <winver.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -26,7 +27,13 @@ LONG g_clipboardWrites = 0;
 bool g_clipboardSucceeds = true;
 HWND g_dummyTarget = nullptr;
 HWND g_clipboardOwner = nullptr;
-wchar_t g_clipboardText[2048]{};
+wchar_t g_clipboardText[32768]{};
+LONG g_reportChooserCalls = 0;
+HRESULT g_reportChooserResult = S_FALSE;
+HWND g_reportChooserOwner = nullptr;
+fcs::host::UiLanguage g_reportChooserLanguage = fcs::host::UiLanguage::English;
+wchar_t g_reportDirectory[MAX_PATH]{};
+wchar_t g_reportPath[MAX_PATH]{};
 constexpr DWORD kSpotifyPid = 424242;
 constexpr DWORD kBrowserPid = 434343;
 LONG g_audioStarts = 0;
@@ -67,6 +74,21 @@ struct TemporaryLanguageSettings {
     ~TemporaryLanguageSettings() {
         if (!active) return;
         SetEnvironmentVariableW(L"LOCALAPPDATA", hadPrevious ? previous : nullptr);
+        // This unique fixture directory also owns saved reports and any
+        // sibling staging files created by the production file exporter.
+        wchar_t pattern[MAX_PATH]{};
+        swprintf_s(pattern, L"%s\\*", directory);
+        WIN32_FIND_DATAW entry{};
+        HANDLE files = FindFirstFileW(pattern, &entry);
+        if (files != INVALID_HANDLE_VALUE) {
+            do {
+                if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                wchar_t report[MAX_PATH]{};
+                swprintf_s(report, L"%s\\%s", directory, entry.cFileName);
+                DeleteFileW(report);
+            } while (FindNextFileW(files, &entry));
+            FindClose(files);
+        }
         wchar_t path[MAX_PATH]{};
         swprintf_s(path, L"%s\\FfxivCleanStream\\settings.ini", directory);
         DeleteFileW(path);
@@ -133,6 +155,167 @@ bool CaptureClipboardText(HWND owner, const wchar_t* text) {
               sizeof(g_clipboardText) / sizeof(g_clipboardText[0]),
               text ? text : L"", _TRUNCATE);
     return g_clipboardSucceeds && text && text[0];
+}
+
+HRESULT ChooseTestErrorReportPath(HWND owner, fcs::host::UiLanguage language,
+                                 wchar_t* path, size_t pathChars) {
+    ++g_reportChooserCalls;
+    g_reportChooserOwner = owner;
+    g_reportChooserLanguage = language;
+    if (g_reportChooserResult != S_OK) return g_reportChooserResult;
+    return wcsncpy_s(path, pathChars, g_reportPath, _TRUNCATE) == 0 ? S_OK : E_INVALIDARG;
+}
+
+bool ReadUtf8Report(const wchar_t* path, wchar_t (&output)[32768]) {
+    output[0] = L'\0';
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    BYTE* bytes = nullptr;
+    bool valid = false;
+    do {
+        if (!GetFileSizeEx(file, &size) || size.QuadPart < 3 ||
+            size.QuadPart > static_cast<LONGLONG>(sizeof(output) * 2 + 3)) break;
+        bytes = static_cast<BYTE*>(HeapAlloc(GetProcessHeap(), 0,
+                                             static_cast<SIZE_T>(size.QuadPart)));
+        if (!bytes) break;
+        DWORD read = 0;
+        if (!ReadFile(file, bytes, static_cast<DWORD>(size.QuadPart), &read, nullptr) ||
+            read != static_cast<DWORD>(size.QuadPart) || bytes[0] != 0xEF ||
+            bytes[1] != 0xBB || bytes[2] != 0xBF) break;
+        const int characters = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+            reinterpret_cast<const char*>(bytes + 3), static_cast<int>(read - 3),
+            output, static_cast<int>(_countof(output) - 1));
+        if (characters <= 0) break;
+        output[characters] = L'\0';
+        valid = true;
+    } while (false);
+    if (bytes) HeapFree(GetProcessHeap(), 0, bytes);
+    CloseHandle(file);
+    return valid;
+}
+
+struct RuntimeModuleExpectation {
+    HMODULE ownedModule = nullptr;
+    wchar_t path[MAX_PATH]{};
+    wchar_t version[64]{};
+    wchar_t product[256]{};
+    wchar_t company[256]{};
+    wchar_t description[256]{};
+
+    ~RuntimeModuleExpectation() {
+        if (ownedModule) FreeLibrary(ownedModule);
+    }
+
+    bool Initialize(const wchar_t* name, bool loadFromSystem = false) {
+        HMODULE module = GetModuleHandleW(name);
+        if (loadFromSystem) {
+            ownedModule = LoadLibraryExW(name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            module = ownedModule;
+        }
+        if (!module) return false;
+        const DWORD length = GetModuleFileNameW(module, path, _countof(path));
+        if (!length || length >= _countof(path)) return false;
+        DWORD ignored = 0;
+        const DWORD bytes = GetFileVersionInfoSizeW(path, &ignored);
+        void* data = bytes ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, bytes) : nullptr;
+        if (!data) return false;
+        bool available = GetFileVersionInfoW(path, 0, bytes, data) != FALSE;
+        VS_FIXEDFILEINFO* fixed = nullptr;
+        UINT fixedBytes = 0;
+        if (available) {
+            available = VerQueryValueW(data, L"\\", reinterpret_cast<void**>(&fixed), &fixedBytes) &&
+                fixed && fixedBytes >= sizeof(*fixed);
+        }
+        if (available) {
+            swprintf_s(version, L"%u.%u.%u.%u", HIWORD(fixed->dwFileVersionMS),
+                LOWORD(fixed->dwFileVersionMS), HIWORD(fixed->dwFileVersionLS),
+                LOWORD(fixed->dwFileVersionLS));
+            struct Translation { WORD language; WORD codepage; };
+            Translation* translation = nullptr;
+            UINT translationBytes = 0;
+            available = VerQueryValueW(data, L"\\VarFileInfo\\Translation",
+                reinterpret_cast<void**>(&translation), &translationBytes) &&
+                translation && translationBytes >= sizeof(*translation);
+            const struct { const wchar_t* key; wchar_t* output; size_t capacity; } fields[] = {
+                {L"ProductName", product, _countof(product)},
+                {L"CompanyName", company, _countof(company)},
+                {L"FileDescription", description, _countof(description)},
+            };
+            for (const auto& field : fields) {
+                if (!available) break;
+                wchar_t query[96]{};
+                swprintf_s(query, L"\\StringFileInfo\\%04x%04x\\%s",
+                    translation->language, translation->codepage, field.key);
+                wchar_t* value = nullptr;
+                UINT characters = 0;
+                available = VerQueryValueW(data, query, reinterpret_cast<void**>(&value),
+                    &characters) && value && characters > 1;
+                if (available) wcsncpy_s(field.output, field.capacity, value, _TRUNCATE);
+            }
+        }
+        HeapFree(GetProcessHeap(), 0, data);
+        return available;
+    }
+};
+
+bool ExpectRuntimeDiagnostic(const wchar_t* errorPrefix,
+                             fcs::host::UiLanguage language,
+                             const RuntimeModuleExpectation* additional = nullptr,
+                             bool gameAvailable = true,
+                             const wchar_t* diagnostic = g_clipboardText) {
+    using fcs::host::UiLanguage;
+    if (wcsncmp(diagnostic, errorPrefix, wcslen(errorPrefix)) != 0) {
+        wprintf(L"FAIL: runtime collection replaced or truncated the original diagnostic\n");
+        return false;
+    }
+    const wchar_t* required[] = {
+        language == UiLanguage::English ? L"Graphics runtime details:" : L"图形运行环境：",
+        language == UiLanguage::English ? L"Game process" : L"游戏进程",
+        language == UiLanguage::English ? L"Preview process" : L"预览进程",
+        language == UiLanguage::English ? L"Display drivers:" : L"显卡驱动：",
+    };
+    for (const wchar_t* token : required) {
+        if (!wcsstr(diagnostic, token)) {
+            wprintf(L"FAIL: copied runtime diagnostic omitted %ls\n", token);
+            return false;
+        }
+    }
+    RuntimeModuleExpectation d3d11, dxgi;
+    if (!d3d11.Initialize(L"d3d11.dll") || !dxgi.Initialize(L"dxgi.dll")) {
+        wprintf(L"FAIL: could not independently inspect loaded Windows graphics modules\n");
+        return false;
+    }
+    const RuntimeModuleExpectation* modules[] = {&d3d11, &dxgi, additional};
+    for (const auto* module : modules) {
+        if (!module) continue;
+        const wchar_t* fields[] = {
+            module->path, module->version, module->product, module->company, module->description,
+        };
+        for (const wchar_t* field : fields) {
+            if (!wcsstr(diagnostic, field)) {
+                wprintf(L"FAIL: actual graphics-module metadata was missing or truncated: %ls\n", field);
+                return false;
+            }
+        }
+    }
+    if (gameAvailable) {
+        const wchar_t* logs[]{L"ffxiv_dx11_d3d11.log", L"ffxiv_dx11_dxgi.log",
+                              L"ReShade.log", L"GShade.log"};
+        for (const wchar_t* log : logs) {
+            if (!wcsstr(diagnostic, log)) {
+                wprintf(L"FAIL: known graphics-log existence details were omitted: %ls\n", log);
+                return false;
+            }
+        }
+    } else if (!wcsstr(diagnostic, L"Game process: unavailable")) {
+        wprintf(L"FAIL: missing game runtime was not reported explicitly\n");
+        return false;
+    }
+    wprintf(L"Copied runtime diagnostic retained %zu characters and real graphics-module metadata\n",
+        wcslen(diagnostic));
+    return true;
 }
 
 LRESULT CALLBACK DummyTargetWindowProc(HWND window, UINT message,
@@ -340,6 +523,8 @@ bool SwitchLanguage(HWND control, fcs::host::HostController& controller,
         !ExpectWindowSizeOptions(control, language, windowSize) ||
         !ExpectText(GetDlgItem(control, 1020), UiText(language, L"Mute local preview")) ||
         !ExpectText(GetDlgItem(control, 1021), UiText(language, L"Set up stream audio")) ||
+        !ExpectText(GetDlgItem(control, 1022), language == UiLanguage::English
+            ? L"Save error" : L"保存错误") ||
         !ExpectText(control, UiText(language, kControlTitle)) ||
         controller.PreviewWindow() != preview ||
         GetDlgItem(control, 1003) || GetDlgItem(control, 1006) ||
@@ -554,6 +739,8 @@ struct RetiredPreviewRing {
     ID3D11Texture2D* textures[FCS_SLOT_COUNT]{};
     uint64_t handles[FCS_SLOT_COUNT]{};
     uint64_t adapterLuid = 0;
+    DXGI_ADAPTER_DESC adapterDescription{};
+    wchar_t observedDriverVersion[64]{};
     HRESULT observedFailure = S_OK;
 
     ~RetiredPreviewRing() {
@@ -574,11 +761,16 @@ struct RetiredPreviewRing {
                                    reinterpret_cast<void**>(&dxgiDevice));
         if (SUCCEEDED(hr)) hr = dxgiDevice->GetAdapter(&adapter);
         ReleaseCom(dxgiDevice);
-        DXGI_ADAPTER_DESC adapterDesc{};
-        if (SUCCEEDED(hr)) hr = adapter->GetDesc(&adapterDesc);
-        if (FAILED(hr)) return false;
-        adapterLuid = static_cast<uint32_t>(adapterDesc.AdapterLuid.LowPart) |
-            (static_cast<uint64_t>(static_cast<uint32_t>(adapterDesc.AdapterLuid.HighPart)) << 32);
+        if (SUCCEEDED(hr)) hr = adapter->GetDesc(&adapterDescription);
+        if (FAILED(hr) || !adapterDescription.Description[0]) return false;
+        LARGE_INTEGER driverVersion{};
+        if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driverVersion))) {
+            swprintf_s(observedDriverVersion, L"%u.%u.%u.%u",
+                HIWORD(driverVersion.HighPart), LOWORD(driverVersion.HighPart),
+                HIWORD(driverVersion.LowPart), LOWORD(driverVersion.LowPart));
+        }
+        adapterLuid = static_cast<uint32_t>(adapterDescription.AdapterLuid.LowPart) |
+            (static_cast<uint64_t>(static_cast<uint32_t>(adapterDescription.AdapterLuid.HighPart)) << 32);
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = 320;
         desc.Height = 180;
@@ -618,6 +810,74 @@ struct RetiredPreviewRing {
         return FAILED(observedFailure);
     }
 };
+
+bool VerifySaveErrorLifecycle(HWND control, fcs::host::UiLanguage language,
+                              const wchar_t* displayed, bool gameAvailable = true,
+                              const wchar_t* observedDriver = nullptr) {
+    using fcs::host::UiLanguage;
+    const HWND save = GetDlgItem(control, 1022);
+    const HWND status = GetDlgItem(control, 1004);
+    const wchar_t* base = language == UiLanguage::English ? L"Save error" : L"保存错误";
+    const wchar_t* success = language == UiLanguage::English ? L"Saved!" : L"已保存！";
+    const wchar_t* failure = language == UiLanguage::English ? L"Save failed" : L"保存失败";
+    const LONG copies = g_clipboardWrites;
+    wchar_t original[32768]{}, after[32768]{}, savedPath[MAX_PATH]{}, cancelledPath[MAX_PATH]{};
+    swprintf_s(savedPath, L"%s\\诊断.txt", g_reportDirectory);
+    swprintf_s(cancelledPath, L"%s\\取消.txt", g_reportDirectory);
+    wcsncpy_s(g_reportPath, savedPath, _TRUNCATE);
+    g_reportChooserResult = S_OK;
+    LONG choices = g_reportChooserCalls;
+    if (!save || !IsWindowEnabled(save) || !ExpectText(save, base) ||
+        !DispatchControlNotification(control, save, BN_CLICKED) ||
+        g_reportChooserCalls != choices + 1 || g_reportChooserOwner != control ||
+        g_reportChooserLanguage != language || !ExpectText(save, success) ||
+        !IsWindowEnabled(save) || !ExpectText(status, displayed) ||
+        !ReadUtf8Report(savedPath, original) ||
+        !ExpectRuntimeDiagnostic(displayed, language, nullptr, gameAvailable, original) ||
+        (observedDriver && observedDriver[0] && !wcsstr(original, observedDriver))) {
+        wprintf(L"FAIL: saved UTF-8 report lost video diagnostic/runtime details\n");
+        return false;
+    }
+    g_reportChooserResult = S_FALSE;
+    wcsncpy_s(g_reportPath, cancelledPath, _TRUNCATE);
+    choices = g_reportChooserCalls;
+    if (!DispatchControlNotification(control, save, BN_CLICKED) ||
+        g_reportChooserCalls != choices + 1 || !ExpectText(save, base) ||
+        GetFileAttributesW(cancelledPath) != INVALID_FILE_ATTRIBUTES ||
+        !ExpectText(status, displayed) || !ReadUtf8Report(savedPath, after) ||
+        wcscmp(original, after) != 0) {
+        wprintf(L"FAIL: cancelling Save error changed the report or capture status\n");
+        return false;
+    }
+    // Deny replacement of an existing report through a real filesystem lock.
+    // A failed overwrite must retain the previous complete report for the user.
+    HANDLE locked = CreateFileW(savedPath, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (locked == INVALID_HANDLE_VALUE) return false;
+    g_reportChooserResult = S_OK;
+    wcsncpy_s(g_reportPath, savedPath, _TRUNCATE);
+    choices = g_reportChooserCalls;
+    const bool dispatched = DispatchControlNotification(control, save, BN_CLICKED);
+    CloseHandle(locked);
+    if (!dispatched || g_reportChooserCalls != choices + 1 ||
+        !ExpectText(save, failure) || !IsWindowEnabled(save) ||
+        !ExpectText(status, displayed) || !ReadUtf8Report(savedPath, after) ||
+        wcscmp(original, after) != 0) {
+        wprintf(L"FAIL: failed report replacement damaged the previous file or status\n");
+        return false;
+    }
+    choices = g_reportChooserCalls;
+    if (!DispatchControlNotification(control, save, BN_CLICKED) ||
+        g_reportChooserCalls != choices + 1 || !ExpectText(save, success) ||
+        !ReadUtf8Report(savedPath, after) || !ExpectText(status, displayed) ||
+        !ExpectRuntimeDiagnostic(displayed, language, nullptr, gameAvailable, after) ||
+        g_clipboardWrites != copies) {
+        wprintf(L"FAIL: Save error could not retry after a real write failure\n");
+        return false;
+    }
+    wprintf(L"Saved UTF-8 BOM report: %ls (%zu characters)\n", savedPath, wcslen(after));
+    return true;
+}
 
 bool VerifyPreviewSetupDiagnostic(HWND control, fcs::host::HostController& controller) {
     using namespace fcs::host;
@@ -688,6 +948,34 @@ bool VerifyPreviewSetupDiagnostic(HWND control, fcs::host::HostController& contr
                 preserved = false;
                 break;
             }
+            const wchar_t* context[] = {
+                language == UiLanguage::English ? L"Sharing mode: 2" : L"共享方式：2",
+                language == UiLanguage::English ? L"Frame: 320x180" : L"画面：320x180",
+                language == UiLanguage::English ? L"Format: 28" : L"格式：28",
+                language == UiLanguage::English ? L"Sharing attempts:" : L"共享尝试：",
+                producer.adapterDescription.Description,
+            };
+            for (const wchar_t* token : context) {
+                if (!wcsstr(g_clipboardText, token) || !wcsstr(displayed, token)) {
+                    wprintf(L"FAIL: terminal preview diagnostic lost context '%ls' in %ls\n",
+                        token, language == UiLanguage::English ? L"English" : L"Simplified Chinese");
+                    preserved = false;
+                    break;
+                }
+            }
+            if (!preserved) break;
+            if (!ExpectRuntimeDiagnostic(displayed, language) ||
+                (producer.observedDriverVersion[0] &&
+                 !wcsstr(g_clipboardText, producer.observedDriverVersion)) ||
+                !VerifySaveErrorLifecycle(control, language, displayed, true,
+                    producer.observedDriverVersion)) {
+                wprintf(L"FAIL: preview error omitted actual graphics runtime or driver details\n");
+                preserved = false;
+                break;
+            }
+            wprintf(L"Copied preview diagnostic (%ls):\n%ls\n",
+                language == UiLanguage::English ? L"English" : L"Simplified Chinese",
+                g_clipboardText);
         }
         if (!preserved) break;
         InterlockedExchange(&ipc->state, FCS_STATE_INJECTED);
@@ -695,8 +983,11 @@ bool VerifyPreviewSetupDiagnostic(HWND control, fcs::host::HostController& contr
         Sleep(510);
         controller.Tick();
         const LONG writes = g_clipboardWrites;
+        const LONG choices = g_reportChooserCalls;
         DispatchControlNotification(control, copy, BN_CLICKED);
-        if (IsWindowEnabled(copy) || g_clipboardWrites != writes) {
+        DispatchControlNotification(control, GetDlgItem(control, 1022), BN_CLICKED);
+        if (IsWindowEnabled(copy) || g_clipboardWrites != writes ||
+            IsWindowEnabled(GetDlgItem(control, 1022)) || g_reportChooserCalls != choices) {
             wprintf(L"FAIL: a new preview retry exposed stale failure details\n");
             break;
         }
@@ -705,6 +996,28 @@ bool VerifyPreviewSetupDiagnostic(HWND control, fcs::host::HostController& contr
     controller.EndCapture();
     if (ipc) UnmapViewOfFile(ipc);
     if (mapping) CloseHandle(mapping);
+    return passed;
+}
+
+bool VerifyMissingGameRuntimeDiagnostic(HINSTANCE instance) {
+    using namespace fcs::host;
+    HostController controller(instance, &CaptureClipboardText, &ChooseTestErrorReportPath);
+    controller.SetLanguage(UiLanguage::English);
+    if (!CreateHostWindows(instance, SW_HIDE, controller)) return false;
+    HWND control = FindUniqueCurrentThreadWindow(L"FcsControlWindow");
+    const HWND start = control ? GetDlgItem(control, 1001) : nullptr;
+    const HWND copy = control ? GetDlgItem(control, 1007) : nullptr;
+    wchar_t displayed[2048]{};
+    bool passed = control && !g_dummyTarget &&
+        DispatchControlNotification(control, start, BN_CLICKED);
+    if (control) GetWindowTextW(GetDlgItem(control, 1004), displayed, _countof(displayed));
+    passed = passed && displayed[0] && IsWindowEnabled(copy) &&
+        DispatchControlNotification(control, copy, BN_CLICKED) &&
+        ExpectRuntimeDiagnostic(displayed, UiLanguage::English, nullptr, false) &&
+        VerifySaveErrorLifecycle(control, UiLanguage::English, displayed, false);
+    if (!passed) wprintf(L"FAIL: missing-game video error lost its original or preview-runtime diagnostic\n");
+    if (control) DestroyWindow(control);
+    controller.Shutdown();
     return passed;
 }
 
@@ -806,6 +1119,7 @@ int main() {
 
     TemporaryLanguageSettings settings;
     if (!settings.Initialize() || !VerifyLocalization()) return 1;
+    wcsncpy_s(g_reportDirectory, settings.directory, _TRUNCATE);
 
     // Match the production process before any HWND is created. All preview
     // windows remain hidden throughout this test.
@@ -825,7 +1139,7 @@ int main() {
         return 1;
     }
 
-    HostController controller(instance, &CaptureClipboardText);
+    HostController controller(instance, &CaptureClipboardText, &ChooseTestErrorReportPath);
     if (!fcs::host::CreateHostWindows(instance, SW_HIDE, controller)) {
         wprintf(L"FAIL: could not create the hidden host windows\n");
         DestroyWindow(g_dummyTarget);
@@ -844,6 +1158,7 @@ int main() {
     HWND copyErrorButton = control
         ? FindChildByText(control, L"BUTTON", L"Copy error")
         : nullptr;
+    HWND saveErrorButton = control ? GetDlgItem(control, 1022) : nullptr;
     HWND windowSizeCombo = control ? GetDlgItem(control, 1012) : nullptr;
     HWND statusLabel = control ? GetDlgItem(control, 1004) : nullptr;
     HANDLE captureMapping = nullptr;
@@ -853,7 +1168,8 @@ int main() {
     if (!ExpectHidden(control, L"control window") ||
         !ExpectHidden(preview, L"initial preview") ||
         !ExpectHidden(g_dummyTarget, L"dummy target") || !startButton ||
-        !endButton || !copyErrorButton || !windowSizeCombo || !statusLabel ||
+        !endButton || !copyErrorButton || !saveErrorButton ||
+        !ExpectText(saveErrorButton, L"Save error") || !windowSizeCombo || !statusLabel ||
         !ExpectWindowSizeOptions(control, UiLanguage::English, 0) ||
         GetDlgItem(control, 1003) || GetDlgItem(control, 1006) ||
         !(GetWindowLongPtrW(statusLabel, GWL_STYLE) & ES_READONLY) ||
@@ -870,7 +1186,8 @@ int main() {
     if (!controller.HasPreviewWindow() ||
         controller.PreviewWindow() != preview ||
         !ExpectClientSize(preview, 1280, 720, L"initial placeholder size") ||
-        (copyErrorButton && IsWindowEnabled(copyErrorButton))) {
+        (copyErrorButton && IsWindowEnabled(copyErrorButton)) ||
+        (saveErrorButton && IsWindowEnabled(saveErrorButton))) {
         passed = false;
     }
     HWND audioApps = GetDlgItem(control, 1014);
@@ -929,6 +1246,12 @@ int main() {
     }
     if (g_clipboardWrites != 0) {
         wprintf(L"FAIL: disabled Copy error exposed stale status text\n");
+        passed = false;
+    }
+    const LONG initialChoices = g_reportChooserCalls;
+    if (saveErrorButton) DispatchControlNotification(control, saveErrorButton, BN_CLICKED);
+    if (IsWindowEnabled(saveErrorButton) || g_reportChooserCalls != initialChoices) {
+        wprintf(L"FAIL: disabled Save error opened a dialog without a video error\n");
         passed = false;
     }
 
@@ -1187,6 +1510,13 @@ int main() {
                        static_cast<int>(sizeof(displayedError) /
                                         sizeof(displayedError[0])));
     }
+    // Load another real graphics runtime only after the error was displayed.
+    // Copy must see current modules without waiting for another status Tick.
+    RuntimeModuleExpectation lateRuntime;
+    if (!lateRuntime.Initialize(L"d3d11on12.dll", true)) {
+        wprintf(L"FAIL: could not independently load the System32 D3D11-on-12 runtime\n");
+        passed = false;
+    }
     g_clipboardSucceeds = false;
     if (!copyErrorButton || !IsWindowEnabled(copyErrorButton) ||
         lstrcmpW(displayedError, displayedErrorExpected) != 0 ||
@@ -1205,7 +1535,7 @@ int main() {
                                         sizeof(displayedError[0])));
     }
     if (g_clipboardWrites != 1 || g_clipboardOwner != control ||
-        lstrcmpW(g_clipboardText, displayedErrorExpected) != 0 ||
+        !ExpectRuntimeDiagnostic(displayedErrorExpected, UiLanguage::English, &lateRuntime) ||
         lstrcmpW(copyButtonText, L"Copy failed") != 0 ||
         !IsWindowEnabled(copyErrorButton) ||
         lstrcmpW(displayedError, displayedErrorExpected) != 0) {
@@ -1223,7 +1553,7 @@ int main() {
                                         sizeof(copyButtonText[0])));
     }
     if (g_clipboardWrites != 2 ||
-        lstrcmpW(g_clipboardText, displayedErrorExpected) != 0 ||
+        !ExpectRuntimeDiagnostic(displayedErrorExpected, UiLanguage::English, &lateRuntime) ||
         lstrcmpW(copyButtonText, L"Copied!") != 0) {
         wprintf(L"FAIL: Copy error did not copy the complete diagnostic\n");
         passed = false;
@@ -1236,7 +1566,8 @@ int main() {
     if (!SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese) ||
         !ExpectText(statusLabel, chineseError) || !IsWindowEnabled(copyErrorButton) ||
         !DispatchControlNotification(control, copyErrorButton, BN_CLICKED) ||
-        g_clipboardWrites != 3 || wcscmp(g_clipboardText, chineseError) != 0 ||
+        g_clipboardWrites != 3 ||
+        !ExpectRuntimeDiagnostic(chineseError, UiLanguage::SimplifiedChinese, &lateRuntime) ||
         !ExpectText(copyErrorButton, L"已复制！") ||
         !SwitchLanguage(control, controller, UiLanguage::English) ||
         !ExpectText(statusLabel, displayedErrorExpected) ||
@@ -1266,6 +1597,12 @@ int main() {
         wprintf(L"FAIL: disabled Copy error copied a stale diagnostic\n");
         passed = false;
     }
+    const LONG clearedChoices = g_reportChooserCalls;
+    DispatchControlNotification(control, saveErrorButton, BN_CLICKED);
+    if (IsWindowEnabled(saveErrorButton) || g_reportChooserCalls != clearedChoices) {
+        wprintf(L"FAIL: cleared Save error reused an earlier video diagnostic\n");
+        passed = false;
+    }
     if (captureIpc) {
         InterlockedExchange(&captureIpc->state, FCS_STATE_STREAMING);
         InterlockedAnd(
@@ -1291,6 +1628,13 @@ int main() {
         !DispatchControlNotification(control, copyErrorButton, BN_CLICKED) ||
         g_clipboardWrites != 4 || wcscmp(g_clipboardText, audioError) != 0) {
         wprintf(L"FAIL: audio-only error was not localized and copied with its HRESULT\n");
+        passed = false;
+    }
+    const LONG audioChoices = g_reportChooserCalls;
+    DispatchControlNotification(control, saveErrorButton, BN_CLICKED);
+    if (IsWindowEnabled(saveErrorButton) || g_reportChooserCalls != audioChoices ||
+        g_clipboardWrites != 4 || wcscmp(g_clipboardText, audioError) != 0) {
+        wprintf(L"FAIL: audio-only error enabled video report export or changed Copy error\n");
         passed = false;
     }
     g_audioStartError = S_OK;
@@ -1472,7 +1816,7 @@ int main() {
     if (captureMapping) CloseHandle(captureMapping);
 
     // A fresh controller uses the saved language before constructing controls.
-    HostController reopened(instance, &CaptureClipboardText);
+    HostController reopened(instance, &CaptureClipboardText, &ChooseTestErrorReportPath);
     reopened.SetLanguage(fcs::host::LoadUiLanguage());
     if (!fcs::host::CreateHostWindows(instance, SW_HIDE, reopened)) {
         passed = false;
@@ -1489,6 +1833,7 @@ int main() {
     reopened.Shutdown();
     DestroyWindow(g_dummyTarget);
     g_dummyTarget = nullptr;
+    if (!VerifyMissingGameRuntimeDiagnostic(instance)) passed = false;
 
     if (!passed) return 1;
     wprintf(L"PASS: hidden UI dispatch, English/Simplified Chinese switching, "

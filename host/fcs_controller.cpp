@@ -4,20 +4,49 @@
 #include <wchar.h>
 
 #include "fcs_clipboard.hpp"
+#include "fcs_capture_diagnostics.hpp"
 #include "fcs_controller.hpp"
 #include "fcs_preview_window.hpp"
 #include "fcs_target.hpp"
 
 namespace fcs::host {
+namespace {
+
+const wchar_t* SharingModeName(FcsSharingMode mode) {
+    switch (mode) {
+    case FCS_SHARING_NONE: return L"none";
+    case FCS_SHARING_NT_NAME: return L"producer NT name";
+    case FCS_SHARING_LEGACY_HANDLE: return L"producer legacy";
+    case FCS_SHARING_HOST_NT_NAME: return L"preview NT name";
+    case FCS_SHARING_HOST_REQUEST: return L"waiting for preview resources";
+    case FCS_SHARING_HOST_LEGACY_HANDLE: return L"preview legacy";
+    case FCS_SHARING_LEGACY_PLAIN_HANDLE: return L"producer plain legacy";
+    case FCS_SHARING_READBACK_MEMORY: return L"compatibility frame copying";
+    }
+    return L"unknown";
+}
+
+bool ReadWindowsVersion(OSVERSIONINFOW& version) {
+    using VersionFunction = LONG(WINAPI*)(OSVERSIONINFOW*);
+    const HMODULE module = GetModuleHandleW(L"ntdll.dll");
+    const auto readVersion = module ? reinterpret_cast<VersionFunction>(
+        GetProcAddress(module, "RtlGetVersion")) : nullptr;
+    version.dwOSVersionInfoSize = sizeof(version);
+    return readVersion && readVersion(&version) == 0;
+}
+
+} // namespace
 
 HostController::HostController(HINSTANCE instance)
     : HostController(instance, &CopyUnicodeTextToClipboard) {}
 
 HostController::HostController(HINSTANCE instance,
-                               ClipboardWriter clipboardWriter)
+                               ClipboardWriter clipboardWriter,
+                               ErrorReportPathChooser reportPathChooser)
     : instance_(instance ? instance : GetModuleHandleW(nullptr)),
       clipboardWriter_(clipboardWriter ? clipboardWriter
-                                       : &CopyUnicodeTextToClipboard) {}
+                                       : &CopyUnicodeTextToClipboard),
+      reportPathChooser_(reportPathChooser) {}
 
 HostController::~HostController() {
     Shutdown();
@@ -115,9 +144,11 @@ HANDLE HostController::FrameEvent() const {
         ? session_.FrameEvent() : nullptr;
 }
 
-void HostController::BindControls(HWND statusLabel, HWND copyErrorButton) {
+void HostController::BindControls(HWND statusLabel, HWND copyErrorButton,
+                                 HWND saveErrorButton) {
     statusLabel_ = statusLabel;
     copyErrorButton_ = copyErrorButton;
+    saveErrorButton_ = saveErrorButton;
     SetStatus(kInitialStatus);
 }
 
@@ -162,6 +193,18 @@ void HostController::SetPreviewError(const wchar_t* english, const wchar_t* chin
         SetStatus(english, StatusSeverity::Error, chinese);
         return;
     }
+    const StableMetadata& failed = failure.metadata;
+    StableMetadata latest{};
+    const bool hasLatest = session_.ReadStableMetadata(latest);
+    const StableMetadata& attempts = hasLatest ? latest : failed;
+    OSVERSIONINFOW windowsVersion{};
+    const bool hasWindowsVersion = ReadWindowsVersion(windowsVersion);
+    const FcsIpcV1* ipc = session_.Data();
+    const LONG helperState = ipc ? ipc->state : static_cast<LONG>(FCS_STATE_IDLE);
+    const LONG helperError = ipc ? ipc->lastError : S_OK;
+    const LONG helperCommands = ipc ? ipc->command : static_cast<LONG>(FCS_COMMAND_NONE);
+    wchar_t helperMessage[256]{};
+    if (ipc) wcsncpy_s(helperMessage, ipc->message, _TRUNCATE);
     wchar_t text[2][2048]{};
     for (int index = 0; index < 2; ++index) {
         const UiLanguage language = index == 0
@@ -174,6 +217,57 @@ void HostController::SetPreviewError(const wchar_t* english, const wchar_t* chin
         _snwprintf_s(text[index], _countof(text[index]), _TRUNCATE,
             UiText(language, format), summary, UiText(language, failure.step),
             static_cast<unsigned long>(failure.error));
+        auto append = [&](const wchar_t* pattern, auto... values) {
+            const size_t used = wcslen(text[index]);
+            if (used < _countof(text[index]) - 1) {
+                _snwprintf_s(text[index] + used, _countof(text[index]) - used,
+                    _TRUNCATE, UiText(language, pattern), values...);
+            }
+        };
+        append(L"\r\nSharing mode: %u (%s)\r\nFrame: %ux%u; Format: %u; samples: %u"
+               L"\r\nFailed generation: %lld; request: %lld; requested host mode: %u"
+               L"\r\nGPU LUID: 0x%016llX\r\n",
+            static_cast<UINT>(failed.sharingMode),
+            UiText(language, SharingModeName(failed.sharingMode)), failed.width,
+            failed.height, static_cast<UINT>(failed.format), failed.sampleCount,
+            failed.generation, failed.resourceRequestId,
+            static_cast<UINT>(failed.requestedHostMode),
+            static_cast<unsigned long long>(failed.adapterLuid));
+        if (failure.gpuDescription[0]) {
+            append(L"GPU: %s (vendor 0x%04X, device 0x%04X)\r\n",
+                failure.gpuDescription, failure.gpuVendorId, failure.gpuDeviceId);
+        } else {
+            append(L"GPU: unavailable\r\n");
+        }
+        if (hasWindowsVersion) {
+            append(L"Windows: %lu.%lu.%lu\r\n", windowsVersion.dwMajorVersion,
+                windowsVersion.dwMinorVersion, windowsVersion.dwBuildNumber);
+        } else {
+            append(L"Windows: unavailable\r\n");
+        }
+        append(L"\r\nSharing attempts:\r\n%s; generation %lld; mode %u; requested host mode %u\r\n",
+            UiText(language, hasLatest ? L"Latest stable snapshot" : L"Failed snapshot; latest unavailable"),
+            attempts.generation, static_cast<UINT>(attempts.sharingMode),
+            static_cast<UINT>(attempts.requestedHostMode));
+        const struct { const wchar_t* name; SharedResourceAttempt result; } paths[] = {
+            {L"Game NT", attempts.producerNt},
+            {L"Game legacy", attempts.producerLegacy},
+            {L"Host NT name", attempts.hostNtName},
+            {L"Host NT handle", attempts.hostNtHandle},
+            {L"Host legacy", attempts.hostLegacy},
+            {L"Game plain legacy", attempts.producerPlain},
+        };
+        for (const auto& path : paths) {
+            append(L"%s: stage %u, HRESULT 0x%08lX\r\n", UiText(language, path.name),
+                path.result.stage, static_cast<unsigned long>(path.result.error));
+        }
+        if (ipc) {
+            wchar_t diagnostic[512]{};
+            LocalizeDiagnostic(language, helperMessage, diagnostic, _countof(diagnostic));
+            append(L"\r\nCurrent helper state: %ld; HRESULT: 0x%08lX; commands: 0x%08lX\r\n%s",
+                helperState, static_cast<unsigned long>(helperError),
+                static_cast<unsigned long>(helperCommands), diagnostic);
+        }
     }
     SetStatus(text[0], StatusSeverity::Error, text[1]);
 }
@@ -195,6 +289,10 @@ void HostController::RefreshStatusText() {
         SetWindowTextW(copyErrorButton_, UiText(language_, L"Copy error"));
         EnableWindow(copyErrorButton_, isError && copyableError_[0]);
     }
+    if (saveErrorButton_) {
+        SetWindowTextW(saveErrorButton_, UiText(language_, L"Save error"));
+        EnableWindow(saveErrorButton_, videoError && copyableError_[0]);
+    }
     if (statusLabel_) SetWindowTextW(statusLabel_, text);
 }
 
@@ -205,10 +303,36 @@ void HostController::CopyErrorToClipboard() {
     }
     const HWND owner = statusLabel_ ? GetAncestor(statusLabel_, GA_ROOT)
                                     : nullptr;
-    const bool copied = clipboardWriter_ &&
-        clipboardWriter_(owner, copyableError_);
+    bool copied = false;
+    if (statusSeverity_ == StatusSeverity::Error) {
+        wchar_t report[kCaptureErrorReportChars]{};
+        BuildErrorReport(report, _countof(report));
+        copied = clipboardWriter_ && clipboardWriter_(owner, report);
+    } else {
+        copied = clipboardWriter_ && clipboardWriter_(owner, copyableError_);
+    }
     SetWindowTextW(copyErrorButton_,
                    UiText(language_, copied ? L"Copied!" : L"Copy failed"));
+}
+
+void HostController::BuildErrorReport(wchar_t* report, size_t reportChars) {
+    wcsncpy_s(report, reportChars, copyableError_, _TRUNCATE);
+    AppendCaptureRuntimeDiagnostics(
+        session_.TargetIsAlive() ? session_.TargetPid() : 0,
+        language_, report, reportChars);
+}
+
+void HostController::SaveErrorToFile() {
+    if (shuttingDown_ || !saveErrorButton_ || !IsWindow(saveErrorButton_) ||
+        statusSeverity_ != StatusSeverity::Error || !copyableError_[0]) return;
+    const HWND owner = statusLabel_ ? GetAncestor(statusLabel_, GA_ROOT) : nullptr;
+    // The Save dialog runs a nested message loop. Capture this report before
+    // it opens so a later status update cannot replace the chosen error.
+    wchar_t report[kCaptureErrorReportChars]{};
+    BuildErrorReport(report, _countof(report));
+    const HRESULT result = SaveCaptureErrorReport(owner, language_, report, reportPathChooser_);
+    SetWindowTextW(saveErrorButton_, UiText(language_, result == S_OK ? L"Saved!"
+        : result == S_FALSE ? L"Save error" : L"Save failed"));
 }
 
 void HostController::CloseSession() {

@@ -32,6 +32,10 @@ overlay still ran exactly once. The keyed-sharing scenarios resize the fixture t
   `capture_ipc_support.cpp`, and `capture_gpu_support.cpp` implement process/injection, IPC, and GPU
   verification responsibilities as separate modules.
 - `capture_e2e_test.cpp` owns the scenario for the three keyed-sharing ownership modes.
+  Its `--readback-fallback` scenario exhausts GPU sharing and checks the production shared-memory
+  fallback, exact pixels at 2560×1361, resize, a saturated ring, viewer recreation, stale ACKs,
+  pause/resume, and three paired full-resolution performance samples. It runs in the normal suite.
+  `--dxvk-readback` runs the same checks against a real DXVK child without injected sharing faults.
 - `capture_plain_legacy_test.cpp` forces every keyed path to fail, then validates the non-keyed
   query/acknowledgement ring with a slow consumer, resize, stale acknowledgements, and hook loss.
 - `capture_late_rehook_test.cpp` installs another overlay after capture starts and verifies that
@@ -93,6 +97,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\build_tests.ps1 -Run
 ```
 
 Pass `-Zig <path-to-zig.exe>` when Zig 0.16.0 is not in `.tools/zig-0.16.0` or on `PATH`.
+
+For the optional real-DXVK scenario, copy the built `SyntheticD3D11Game.exe` into a separate test
+directory beside the official DXVK 2.4.1 x64 `d3d11.dll` and `dxgi.dll`. Set `FCS_TEST_GAME_PATH` to
+that child EXE's absolute path, then run `out/tests/CaptureE2ETest.exe --dxvk-readback`. Keep the
+parent executable and production hook in `out/tests` so its preview uses native Windows DirectX.
+The test override accepts only an existing absolute path named `SyntheticD3D11Game.exe`.
+Clear the environment override afterward. The fixture creates only its own windows/processes.
+Record driver/OS details and actual DLL paths when interpreting results; a different client GPU
+or runtime is not verified by this run. Performance output labels submitted readbacks and does
+not measure displayed stream FPS; the synthetic scene uses `Sleep(2)` pacing.
 
 The normal `build.ps1` command produces only `build/FfxivCleanStream.exe` and
 `build/FfxivCleanStreamHook64.dll`. Compiler intermediates, symbols, the import library, and the

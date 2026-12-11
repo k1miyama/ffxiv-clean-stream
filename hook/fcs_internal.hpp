@@ -12,6 +12,7 @@
 
 #include "../common/fcs_formats.hpp"
 #include "../common/fcs_ipc.hpp"
+#include "../common/fcs_readback.hpp"
 
 namespace fcs::hook {
 
@@ -92,6 +93,9 @@ struct CaptureRuntimeState {
     LONG64 plainSlotSequences[FCS_SLOT_COUNT];
     LONG64 plainSlotRingIds[FCS_SLOT_COUNT];
     LONG64 plainSlotQpc[FCS_SLOT_COUNT];
+    HANDLE readbackMappings[FCS_SLOT_COUNT];
+    void* readbackViews[FCS_SLOT_COUNT];
+    ID3D11Texture2D* readbackResolve;
     UINT width;
     UINT height;
     DXGI_FORMAT sourceFormat;
@@ -163,6 +167,9 @@ bool EnsureCaptureResources(IDXGISwapChain* swap,
                             const D3D11_TEXTURE2D_DESC& desc);
 
 bool ActivatePlainLegacyFallback();
+bool ActivateReadbackFallback();
+bool PollReadbackFrames(const LARGE_INTEGER& now);
+bool HasExactFrameAck(UINT slot, LONG64 sequence, LONG64 ringId);
 void PublishHostResourceRequest(FcsSharingMode requestedMode);
 bool TryOpenHostOwnedRing();
 

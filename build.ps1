@@ -98,7 +98,7 @@ if ($LASTEXITCODE -ne 0) { throw "Icon resource build failed ($LASTEXITCODE)." }
 & $Zig c++ @cppFlags @hostSources $resource `
     -o (Join-Path $stage "FfxivCleanStream.exe") `
     "-Wl,--subsystem,windows" `
-    -ld3d11 -ldxgi -luser32 -lgdi32 -lkernel32 -lole32 -lmmdevapi -luuid -lcomctl32 -lavrt -lshell32
+    -ld3d11 -ldxgi -luser32 -lgdi32 -lkernel32 -lole32 -lmmdevapi -luuid -lcomctl32 -lavrt -lshell32 -lversion -lcomdlg32
 if ($LASTEXITCODE -ne 0) { throw "Host build failed ($LASTEXITCODE)." }
 
 # Promote only after every target has built (and, when requested, the staged

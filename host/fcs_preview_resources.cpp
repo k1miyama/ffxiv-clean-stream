@@ -127,6 +127,7 @@ PreviewRenderer::~PreviewRenderer() {
 }
 
 void PreviewRenderer::Reset() {
+    ResetReadbackRing();
     for (UINT i = 0; i < FCS_SLOT_COUNT; ++i) {
         ReleaseCom(keyedMutexes_[i]);
         ReleaseCom(plainConsumerQueries_[i]);
@@ -153,19 +154,54 @@ void PreviewRenderer::Reset() {
     lastPlainPreviewSequence_ = 0;
     presentPending_ = false;
     presentFlags_ = DXGI_PRESENT_DO_NOT_WAIT;
+    openMetadata_ = {};
+}
+
+void PreviewRenderer::RecordFailure(const StableMetadata& metadata,
+                                    const wchar_t* failedStep, HRESULT error) {
+    lastFailure_ = {};
+    lastFailure_.step = failedStep;
+    lastFailure_.error = error;
+    lastFailure_.metadata = metadata;
+    IDXGIDevice* dxgiDevice = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    DXGI_ADAPTER_DESC description{};
+    if (device_ && SUCCEEDED(device_->QueryInterface(
+            __uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDevice))) &&
+        SUCCEEDED(dxgiDevice->GetAdapter(&adapter)) &&
+        SUCCEEDED(adapter->GetDesc(&description))) {
+        wcsncpy_s(lastFailure_.gpuDescription, description.Description, _TRUNCATE);
+        lastFailure_.gpuVendorId = description.VendorId;
+        lastFailure_.gpuDeviceId = description.DeviceId;
+    }
+    ReleaseCom(adapter);
+    ReleaseCom(dxgiDevice);
 }
 
 bool PreviewRenderer::SetupFailed(CaptureSession& session,
                                   const StableMetadata& metadata,
                                   StatusSink status,
                                   const wchar_t* text,
-                                  const wchar_t* failedStep, HRESULT error) {
-    lastFailure_ = {failedStep, error};
+                                  const wchar_t* failedStep, HRESULT error,
+                                  bool rejectSharedResources) {
+    RecordFailure(metadata, failedStep, error);
     // Resource setup is retried through the compatibility ladder. Keep this
     // as progress until the controller observes the terminal failure count.
     ReportStatus(status, text);
-    if (session.Data() && ++viewerFailureCount_ <= 3) {
-        session.RequestResourceRecreate();
+    ++viewerFailureCount_;
+    // Rejecting a transport advances the compatibility ladder rather than
+    // retrying the same operation. Even earlier setup failures must not stop
+    // the final plain-sharing rejection from requesting readback.
+    const bool advancesTransport = rejectSharedResources &&
+        (metadata.sharingMode == FCS_SHARING_NT_NAME ||
+         metadata.sharingMode == FCS_SHARING_LEGACY_HANDLE ||
+         metadata.sharingMode == FCS_SHARING_LEGACY_PLAIN_HANDLE);
+    if (session.Data() && (advancesTransport || viewerFailureCount_ <= 3)) {
+        if (rejectSharedResources) {
+            session.RejectSharedResources(metadata);
+        } else {
+            session.RequestResourceRecreate();
+        }
     }
     Reset();
     openGeneration_ = metadata.generation;
@@ -306,7 +342,7 @@ bool PreviewRenderer::CreateHostOwnedViewer(
     response.error = hr;
     response.failureStage = failureStage;
     if (FAILED(hr)) {
-        lastFailure_ = {failedStep, hr};
+        RecordFailure(metadata, failedStep, hr);
         if (failureStage == FCS_RESOURCE_STAGE_FIND_ADAPTER) {
             lastFailure_.error = adapterFailure.error;
         } else if (requestedMode != FCS_SHARING_HOST_NT_NAME &&
@@ -393,7 +429,7 @@ bool PreviewRenderer::CreateViewerForMetadata(
         return SetupFailed(
             session, metadata, status,
             L"Direct3D 11.1 GPU sharing is unavailable on this system.",
-            L"ID3D11Device::QueryInterface(ID3D11Device1)", hr);
+            L"ID3D11Device::QueryInterface(ID3D11Device1)", hr, true);
     }
     hr = previewSwap_->GetBuffer(
         0, __uuidof(ID3D11Texture2D),
@@ -407,23 +443,39 @@ bool PreviewRenderer::CreateViewerForMetadata(
 
     HRESULT openResult = S_OK;
     const wchar_t* openStep = nullptr;
-    for (UINT i = 0; i < FCS_SLOT_COUNT; ++i) {
+    if (metadata.sharingMode == FCS_SHARING_READBACK_MEMORY) {
+        openResult = OpenReadbackRing(metadata, session.TargetPid(), openStep);
+    }
+    for (UINT i = 0; metadata.sharingMode != FCS_SHARING_READBACK_MEMORY &&
+         i < FCS_SLOT_COUNT; ++i) {
         if (SUCCEEDED(openResult)) {
             if (metadata.sharingMode == FCS_SHARING_NT_NAME ||
                 metadata.sharingMode == FCS_SHARING_HOST_NT_NAME) {
                 openStep = L"ID3D11Device1::OpenSharedResourceByName";
-                openResult = device1_->OpenSharedResourceByName(
-                    metadata.names[i],
-                    DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
-                    __uuidof(ID3D11Texture2D),
-                    reinterpret_cast<void**>(&sharedTextures_[i]));
+                if (metadata.sharingMode == FCS_SHARING_NT_NAME &&
+                    (session.Data()->command & FCS_COMMAND_TEST_REJECT_VIEWER_NT_NAME)) {
+                    openResult = E_INVALIDARG;
+                } else {
+                    openResult = device1_->OpenSharedResourceByName(
+                        metadata.names[i],
+                        DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+                        __uuidof(ID3D11Texture2D),
+                        reinterpret_cast<void**>(&sharedTextures_[i]));
+                }
             } else {
                 openStep = L"ID3D11Device::OpenSharedResource";
                 const HANDLE sharedHandle = reinterpret_cast<HANDLE>(
                     static_cast<uintptr_t>(metadata.handles[i]));
-                openResult = device_->OpenSharedResource(
-                    sharedHandle, __uuidof(ID3D11Texture2D),
-                    reinterpret_cast<void**>(&sharedTextures_[i]));
+                if ((metadata.sharingMode == FCS_SHARING_LEGACY_HANDLE &&
+                     (session.Data()->command & FCS_COMMAND_TEST_REJECT_VIEWER_LEGACY)) ||
+                    (metadata.sharingMode == FCS_SHARING_LEGACY_PLAIN_HANDLE &&
+                     (session.Data()->command & FCS_COMMAND_TEST_REJECT_VIEWER_PLAIN))) {
+                    openResult = E_INVALIDARG;
+                } else {
+                    openResult = device_->OpenSharedResource(
+                        sharedHandle, __uuidof(ID3D11Texture2D),
+                        reinterpret_cast<void**>(&sharedTextures_[i]));
+                }
             }
         }
         if (SUCCEEDED(openResult) &&
@@ -464,12 +516,13 @@ bool PreviewRenderer::CreateViewerForMetadata(
         return SetupFailed(
             session, metadata, status,
             L"A shared clean-frame surface could not be opened. Click Start / Resume.",
-            openStep, openResult);
+            openStep, openResult, true);
     }
     ResetFailureCount();
     openGeneration_ = metadata.generation;
     openResourceRequestId_ = metadata.resourceRequestId;
     openSharingMode_ = metadata.sharingMode;
+    openMetadata_ = metadata;
     ShowWindow(GetAncestor(outputWindow_, GA_ROOT), SW_SHOWNA);
     return true;
 }
@@ -495,6 +548,7 @@ bool PreviewRenderer::EnsureViewer(CaptureSession& session,
         openGeneration_ = metadata.generation;
         openResourceRequestId_ = metadata.resourceRequestId;
         openSharingMode_ = metadata.sharingMode;
+        openMetadata_ = metadata;
         ResetFailureCount();
         ShowWindow(GetAncestor(outputWindow_, GA_ROOT), SW_SHOWNA);
         return true;

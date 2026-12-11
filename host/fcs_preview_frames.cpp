@@ -16,7 +16,7 @@ void PreviewRenderer::RequestResourceRecreate(CaptureSession& session,
     const LONG64 failedGeneration = openGeneration_;
     // Ring/device changes are retried automatically and are not terminal
     // user-facing errors unless the controller reaches its failure limit.
-    lastFailure_ = {failedStep, error};
+    RecordFailure(openMetadata_, failedStep, error);
     ReportStatus(status, text);
     if (session.Data() && ++viewerFailureCount_ <= 3) {
         session.RequestResourceRecreate();
@@ -90,6 +90,10 @@ void PreviewRenderer::ConsumeFrames(CaptureSession& session,
     const FcsSharingMode boundMode = openSharingMode_;
     if (boundMode == FCS_SHARING_NONE ||
         ipc->generation != openGeneration_) {
+        return;
+    }
+    if (boundMode == FCS_SHARING_READBACK_MEMORY) {
+        ConsumeReadbackFrames(session, status);
         return;
     }
     const bool plainLegacy =

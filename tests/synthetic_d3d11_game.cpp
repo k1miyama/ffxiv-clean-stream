@@ -21,6 +21,7 @@ constexpr UINT kResizedWidth = 128;
 constexpr UINT kResizedHeight = 80;
 constexpr UINT kNativeWidth = 2560;
 constexpr UINT kNativeHeight = 1440;
+constexpr UINT kOddNativeHeight = 1361;
 constexpr UINT kMarkerSize = 16;
 constexpr UINT kHudX = 8;
 constexpr UINT kHudY = 8;
@@ -299,6 +300,10 @@ int main() {
         QueryPerformanceCounter(&start);
         bool running = true;
         bool lateOverlayActive = false;
+        wchar_t longRun[2]{};
+        const bool extendedReadbackFixture =
+            GetEnvironmentVariableW(L"FCS_TEST_LONG_RUN", longRun, _countof(longRun)) == 1 &&
+            longRun[0] == L'1';
         while (running && !g_testIpc->stopRequested) {
             MSG message{};
             while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -310,8 +315,10 @@ int main() {
 
             const LONG resizeRequest = InterlockedExchange(&g_testIpc->resizeRequested, 0);
             if (resizeRequest != 0) {
-                const UINT resizedWidth = resizeRequest == 2 ? kNativeWidth : kResizedWidth;
-                const UINT resizedHeight = resizeRequest == 2 ? kNativeHeight : kResizedHeight;
+                const UINT resizedWidth = resizeRequest == 2 || resizeRequest == 3
+                    ? kNativeWidth : kResizedWidth;
+                const UINT resizedHeight = resizeRequest == 3 ? kOddNativeHeight
+                    : resizeRequest == 2 ? kNativeHeight : kResizedHeight;
                 ReleaseCom(backBufferRtv);
                 ReleaseCom(backBuffer);
                 ReleaseCom(nativeScene);
@@ -373,7 +380,8 @@ int main() {
             InterlockedIncrement64(&g_testIpc->gameFrames);
 
             QueryPerformanceCounter(&now);
-            if (now.QuadPart - start.QuadPart > frequency.QuadPart * 20) break;
+            if (now.QuadPart - start.QuadPart > frequency.QuadPart *
+                    (extendedReadbackFixture ? 60 : 20)) break;
             Sleep(2);
         }
     }

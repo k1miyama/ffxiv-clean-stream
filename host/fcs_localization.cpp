@@ -10,6 +10,48 @@ struct Translation {
 };
 
 constexpr Translation kTranslations[] = {
+    {L"compatibility frame copying", L"兼容画面传输"},
+    {L"Clean frames are reaching the preview using compatibility frame copying.", L"游戏画面已连接，正在使用兼容传输。"},
+    {L"Validate compatibility frame description", L"检查兼容画面格式"},
+    {L"Validate staging row pitch", L"检查暂存画面行宽"},
+    {L"Validate compatibility frame generation", L"检查兼容画面版本"},
+    {L"Validate compatibility frame mapping", L"检查兼容画面数据"},
+    {L"\r\n[Graphics runtime details truncated]\r\n", L"\r\n[图形运行环境信息过长，已截断]\r\n"},
+    {L" (truncated)", L"（已截断）"},
+    {L"%s: %.*s%s\r\n", L"%s：%.*s%s\r\n"},
+    {L"%s: unavailable\r\n", L"%s：无法读取\r\n"},
+    {L"Product", L"产品"},
+    {L"Company", L"公司"},
+    {L"Description", L"说明"},
+    {L"File version information unavailable (Win32 %lu)\r\n", L"无法读取文件版本信息（Win32 %lu）\r\n"},
+    {L"File version information unavailable (out of memory)\r\n", L"无法读取文件版本信息（内存不足）\r\n"},
+    {L"File version: %u.%u.%u.%u\r\n", L"文件版本：%u.%u.%u.%u\r\n"},
+    {L"File version: unavailable\r\n", L"文件版本：无法读取\r\n"},
+    {L"Game process", L"游戏进程"},
+    {L"Preview process", L"预览进程"},
+    {L"\r\n%s: unavailable (no active capture target)\r\n", L"\r\n%s：无法读取（没有正在捕获的游戏进程）\r\n"},
+    {L"\r\n%s (PID %lu)\r\n", L"\r\n%s（PID %lu）\r\n"},
+    {L"Module information unavailable (Win32 %lu)\r\n", L"无法读取模块信息（Win32 %lu）\r\n"},
+    {L"Module: %s\r\nPath: %s\r\n", L"模块：%s\r\n路径：%s\r\n"},
+    {L"Module enumeration incomplete (Win32 %lu)\r\n", L"模块列表不完整（Win32 %lu）\r\n"},
+    {L"No listed graphics modules were found.\r\n", L"未找到要检查的图形模块。\r\n"},
+    {L"\r\nKnown graphics logs (existence only):\r\n", L"\r\n图形日志（只检查文件是否存在）：\r\n"},
+    {L"Game log location unavailable (no active capture target)\r\n", L"无法读取游戏日志位置（没有正在捕获的游戏进程）\r\n"},
+    {L"Game log location unavailable (Win32 %lu)\r\n", L"无法读取游戏日志位置（Win32 %lu）\r\n"},
+    {L"Game log location unavailable (invalid executable path)\r\n", L"无法读取游戏日志位置（程序路径无效）\r\n"},
+    {L"%s: location too long\r\n", L"%s：路径过长\r\n"},
+    {L"Present: %s\r\n", L"存在：%s\r\n"},
+    {L"Absent: %s\r\n", L"不存在：%s\r\n"},
+    {L"%s: not a file\r\n", L"%s：不是文件\r\n"},
+    {L"%s: unavailable (Win32 %lu)\r\n", L"%s：无法读取（Win32 %lu）\r\n"},
+    {L"\r\nDisplay drivers:\r\n", L"\r\n显卡驱动：\r\n"},
+    {L"Display-driver information unavailable (HRESULT 0x%08lX)\r\n", L"无法读取显卡驱动信息（HRESULT 0x%08lX）\r\n"},
+    {L"Adapter enumeration incomplete (HRESULT 0x%08lX)\r\n", L"显卡列表不完整（HRESULT 0x%08lX）\r\n"},
+    {L"GPU: %s (vendor 0x%04X, device 0x%04X, LUID 0x%016llX)\r\n", L"显卡：%s（厂商 0x%04X，设备 0x%04X，LUID 0x%016llX）\r\n"},
+    {L"Adapter description unavailable (HRESULT 0x%08lX)\r\n", L"无法读取显卡说明（HRESULT 0x%08lX）\r\n"},
+    {L"Driver version: %u.%u.%u.%u\r\n", L"驱动版本：%u.%u.%u.%u\r\n"},
+    {L"Driver version unavailable (HRESULT 0x%08lX)\r\n", L"无法读取驱动版本（HRESULT 0x%08lX）\r\n"},
+    {L"\r\n\r\nGraphics runtime details:\r\n", L"\r\n\r\n图形运行环境：\r\n"},
     {kControlTitle, L"FFXIV Clean Stream — 控制面板"},
     {L"The preview process could not be started (0x%08lX).",
      L"无法打开共享画面（0x%08lX）。请关闭本应用后重试。"},
@@ -63,6 +105,11 @@ constexpr Translation kTranslations[] = {
     {L"Preparing selected app audio...", L"正在连接勾选应用的声音…"},
     {L"Copy error", L"复制错误"},
     {L"Copied!", L"已复制！"},
+    {L"Save error", L"保存错误"},
+    {L"Saved!", L"已保存！"},
+    {L"Save failed", L"保存失败"},
+    {L"Save error report", L"保存错误报告"},
+    {L"Text files (*.txt)\0*.txt\0\0", L"文本文件 (*.txt)\0*.txt\0\0"},
     {L"Copy failed", L"复制失败"},
     {L"FFXIV Clean Stream could not reserve its controller session.",
      L"FFXIV Clean Stream 无法启动，请关闭后重试。"},
@@ -165,6 +212,38 @@ constexpr Translation kTranslations[] = {
     {L"Find matching GPU adapter", L"查找游戏使用的显卡"},
     {L"Validate shared texture description", L"检查共享画面格式"},
     {L"Validate requested GPU sharing mode", L"检查 GPU 共享方式"},
+    {L"none", L"无"},
+    {L"unknown", L"未知"},
+    {L"producer NT name", L"游戏 NT 名称共享"},
+    {L"producer legacy", L"游戏传统共享"},
+    {L"preview NT name", L"预览窗口 NT 名称共享"},
+    {L"waiting for preview resources", L"等待预览窗口准备画面"},
+    {L"preview legacy", L"预览窗口传统共享"},
+    {L"producer plain legacy", L"游戏普通传统共享"},
+    {L"\r\nSharing mode: %u (%s)\r\nFrame: %ux%u; Format: %u; samples: %u"
+     L"\r\nFailed generation: %lld; request: %lld; requested host mode: %u"
+     L"\r\nGPU LUID: 0x%016llX\r\n",
+     L"\r\n共享方式：%u（%s）\r\n画面：%ux%u；格式：%u；采样数：%u"
+     L"\r\n失败画面版本：%lld；请求：%lld；请求的预览共享方式：%u"
+     L"\r\n显卡 LUID：0x%016llX\r\n"},
+    {L"GPU: %s (vendor 0x%04X, device 0x%04X)\r\n",
+     L"显卡：%s（厂商 0x%04X，设备 0x%04X）\r\n"},
+    {L"GPU: unavailable\r\n", L"显卡：无法读取\r\n"},
+    {L"Windows: %lu.%lu.%lu\r\n", L"Windows：%lu.%lu.%lu\r\n"},
+    {L"Windows: unavailable\r\n", L"Windows：无法读取\r\n"},
+    {L"\r\nSharing attempts:\r\n%s; generation %lld; mode %u; requested host mode %u\r\n",
+     L"\r\n共享尝试：\r\n%s；画面版本 %lld；共享方式 %u；请求的预览共享方式 %u\r\n"},
+    {L"Latest stable snapshot", L"最新的稳定状态"},
+    {L"Failed snapshot; latest unavailable", L"失败时的状态；无法读取最新状态"},
+    {L"Game NT", L"游戏 NT"},
+    {L"Game legacy", L"游戏传统共享"},
+    {L"Host NT name", L"预览窗口 NT 名称"},
+    {L"Host NT handle", L"预览窗口 NT 句柄"},
+    {L"Host legacy", L"预览窗口传统共享"},
+    {L"Game plain legacy", L"游戏普通传统共享"},
+    {L"%s: stage %u, HRESULT 0x%08lX\r\n", L"%s：步骤 %u，HRESULT 0x%08lX\r\n"},
+    {L"\r\nCurrent helper state: %ld; HRESULT: 0x%08lX; commands: 0x%08lX\r\n%s",
+     L"\r\n当前画面组件状态：%ld；HRESULT：0x%08lX；指令：0x%08lX\r\n%s"},
 };
 
 bool SettingsPath(wchar_t (&path)[MAX_PATH], bool createDirectory) {
@@ -226,6 +305,23 @@ void LocalizeDiagnostic(UiLanguage language, const wchar_t* english,
         // message before translating; retain unknown/malformed text verbatim.
         unsigned long nt = 0, legacy = 0, name = 0, handle = 0, host = 0, plain = 0;
         int end = 0;
+        constexpr wchar_t readbackPrefix[] = L"Compatibility capture failed at ";
+        if (wcsncmp(english, readbackPrefix, _countof(readbackPrefix) - 1) == 0) {
+            const wchar_t* step = english + _countof(readbackPrefix) - 1;
+            const wchar_t* code = wcsstr(step, L" (0x");
+            unsigned long readbackError = 0;
+            if (code && code > step && code - step < 128 &&
+                swscanf(code, L" (0x%lX). Click Start / Resume to retry.%n",
+                    &readbackError, &end) == 1 && end > 0 && !code[end]) {
+                wchar_t failedStep[128]{};
+                wcsncpy_s(failedStep, step, static_cast<size_t>(code - step));
+                _snwprintf_s(output, outputChars, _TRUNCATE,
+                    L"兼容画面传输失败。失败步骤：%s；错误：0x%08lX。请点击“开始 / 继续”重试。",
+                    UiText(language, failedStep), readbackError);
+                return;
+            }
+            end = 0;
+        }
         if (swscanf(english,
             L"All GPU-sharing paths failed. Game NT 0x%lX; game legacy 0x%lX; "
             L"host NT name 0x%lX; host NT handle 0x%lX; host legacy 0x%lX; "

@@ -4,6 +4,14 @@ namespace fcs::hook {
 
 void ReleaseSharedRing() {
     for (UINT i = 0; i < FCS_SLOT_COUNT; ++i) {
+        if (g_captureState.readbackViews[i]) {
+            UnmapViewOfFile(g_captureState.readbackViews[i]);
+            g_captureState.readbackViews[i] = nullptr;
+        }
+        if (g_captureState.readbackMappings[i]) {
+            CloseHandle(g_captureState.readbackMappings[i]);
+            g_captureState.readbackMappings[i] = nullptr;
+        }
         if (g_captureState.sharedNtHandles[i]) {
             CloseHandle(g_captureState.sharedNtHandles[i]);
             g_captureState.sharedNtHandles[i] = nullptr;
@@ -16,6 +24,7 @@ void ReleaseSharedRing() {
         g_captureState.plainSlotRingIds[i] = 0;
         g_captureState.plainSlotQpc[i] = 0;
     }
+    ReleaseCom(g_captureState.readbackResolve);
 }
 
 HRESULT CreatePlainLegacySharedRing(const D3D11_TEXTURE2D_DESC& baseDesc,
@@ -91,7 +100,7 @@ HRESULT CreateNtSharedRing(const D3D11_TEXTURE2D_DESC& sharedDesc,
             ReleaseCom(resource);
             return hr;
         }
-        swprintf_s(resourceNames[i], 96, L"Local\\FCS5.Texture.%lu.%I64x.%u",
+        swprintf_s(resourceNames[i], 96, L"Local\\FCS6.Texture.%lu.%I64x.%u",
                    static_cast<unsigned long>(GetCurrentProcessId()),
                    static_cast<unsigned long long>(nonce.QuadPart), i);
         hr = resource->CreateSharedHandle(
