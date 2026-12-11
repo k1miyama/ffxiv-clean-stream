@@ -158,6 +158,13 @@ constexpr Translation kTranslations[] = {
     {L"FFXIV's graphics device was reset; waiting to reconnect.", L"游戏画面已重新启动，正在重新连接…"},
     {L"format selection", L"格式选择"},
     {L"sharing-mode selection", L"共享模式选择"},
+    {L"%s\r\n\r\nFailed step: %s", L"%s\r\n\r\n失败步骤：%s"},
+    {L"%s\r\n\r\nFailed step: %s\r\nDirectX error: 0x%08lX",
+     L"%s\r\n\r\n失败步骤：%s\r\nDirectX 错误：0x%08lX"},
+    {L"Preview format selection", L"选择预览画面格式"},
+    {L"Find matching GPU adapter", L"查找游戏使用的显卡"},
+    {L"Validate shared texture description", L"检查共享画面格式"},
+    {L"Validate requested GPU sharing mode", L"检查 GPU 共享方式"},
 };
 
 bool SettingsPath(wchar_t (&path)[MAX_PATH], bool createDirectory) {

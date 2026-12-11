@@ -10,10 +10,13 @@ namespace fcs::host {
 
 void PreviewRenderer::RequestResourceRecreate(CaptureSession& session,
                                               StatusSink status,
-                                              const wchar_t* text) {
+                                              const wchar_t* text,
+                                              const wchar_t* failedStep,
+                                              HRESULT error) {
     const LONG64 failedGeneration = openGeneration_;
     // Ring/device changes are retried automatically and are not terminal
     // user-facing errors unless the controller reaches its failure limit.
+    lastFailure_ = {failedStep, error};
     ReportStatus(status, text);
     if (session.Data() && ++viewerFailureCount_ <= 3) {
         session.RequestResourceRecreate();
@@ -33,7 +36,8 @@ bool PreviewRenderer::PollPlainConsumerAcks(CaptureSession& session,
         if (FAILED(hr)) {
             RequestResourceRecreate(
                 session, status,
-                L"The preview GPU completion check failed; reconnecting.");
+                L"The preview GPU completion check failed; reconnecting.",
+                L"ID3D11DeviceContext::GetData", hr);
             return false;
         }
         if (!session.PublishPlainAck(slot, plainPendingSequence_[slot],
@@ -42,7 +46,8 @@ bool PreviewRenderer::PollPlainConsumerAcks(CaptureSession& session,
             // the viewer clears the local pending state without touching IPC.
             RequestResourceRecreate(
                 session, status,
-                L"The compatibility frame ring changed; reconnecting.");
+                L"The compatibility frame ring changed; reconnecting.",
+                L"CaptureSession::PublishPlainAck");
             return false;
         }
         plainAckPending_[slot] = false;
@@ -62,7 +67,8 @@ bool PreviewRenderer::PresentPreview(CaptureSession& session, StatusSink status)
             present == DXGI_ERROR_DEVICE_REMOVED ||
                     present == DXGI_ERROR_DEVICE_RESET
                 ? L"The preview GPU device was reset; reconnecting."
-                : L"The clean preview could not present a frame; reconnecting.");
+                : L"The clean preview could not present a frame; reconnecting.",
+            L"IDXGISwapChain::Present", present);
         return false;
     }
     presentPending_ = false;
@@ -108,7 +114,8 @@ void PreviewRenderer::ConsumeFrames(CaptureSession& session,
                     i, sequence, openResourceRequestId_)) {
                 RequestResourceRecreate(
                     session, status,
-                    L"The compatibility frame ring changed; reconnecting.");
+                    L"The compatibility frame ring changed; reconnecting.",
+                    L"CaptureSession::PublishPlainAck");
                 return;
             }
             consumedSequence_[i] = sequence;
@@ -136,7 +143,8 @@ void PreviewRenderer::ConsumeFrames(CaptureSession& session,
                     i, sequence, openResourceRequestId_)) {
                 RequestResourceRecreate(
                     session, status,
-                    L"The compatibility frame ring changed; reconnecting.");
+                    L"The compatibility frame ring changed; reconnecting.",
+                    L"CaptureSession::PublishPlainAck");
                 return;
             }
             consumedSequence_[i] = sequence;
@@ -145,16 +153,19 @@ void PreviewRenderer::ConsumeFrames(CaptureSession& session,
         const HRESULT acquire = keyedMutexes_[i]->AcquireSync(1, 0);
         if (acquire == S_OK) {
             consumedSequence_[i] = sequence;
-            if (keyedMutexes_[i]->ReleaseSync(0) != S_OK) {
+            const HRESULT release = keyedMutexes_[i]->ReleaseSync(0);
+            if (release != S_OK) {
                 RequestResourceRecreate(
                     session, status,
-                    L"The GPU frame ring lost synchronization; reconnecting.");
+                    L"The GPU frame ring lost synchronization; reconnecting.",
+                    L"IDXGIKeyedMutex::ReleaseSync", release);
                 return;
             }
         } else if (acquire != static_cast<HRESULT>(WAIT_TIMEOUT)) {
             RequestResourceRecreate(
                 session, status,
-                L"The GPU frame ring was abandoned; reconnecting.");
+                L"The GPU frame ring was abandoned; reconnecting.",
+                L"IDXGIKeyedMutex::AcquireSync", acquire);
             return;
         }
     }
@@ -175,15 +186,18 @@ void PreviewRenderer::ConsumeFrames(CaptureSession& session,
         if (acquire != S_OK) {
             RequestResourceRecreate(
                 session, status,
-                L"The GPU frame ring was abandoned; reconnecting.");
+                L"The GPU frame ring was abandoned; reconnecting.",
+                L"IDXGIKeyedMutex::AcquireSync", acquire);
             return;
         }
         context_->CopyResource(previewBuffer_, sharedTextures_[newestSlot]);
         consumedSequence_[newestSlot] = newestSequence;
-        if (keyedMutexes_[newestSlot]->ReleaseSync(0) != S_OK) {
+        const HRESULT release = keyedMutexes_[newestSlot]->ReleaseSync(0);
+        if (release != S_OK) {
             RequestResourceRecreate(
                 session, status,
-                L"The GPU frame ring lost synchronization; reconnecting.");
+                L"The GPU frame ring lost synchronization; reconnecting.",
+                L"IDXGIKeyedMutex::ReleaseSync", release);
             return;
         }
     }

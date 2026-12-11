@@ -156,6 +156,28 @@ void HostController::SetLanguage(UiLanguage language) {
     }
 }
 
+void HostController::SetPreviewError(const wchar_t* english, const wchar_t* chinese) {
+    const PreviewFailure& failure = preview_.LastFailure();
+    if (!failure.step) {
+        SetStatus(english, StatusSeverity::Error, chinese);
+        return;
+    }
+    wchar_t text[2][2048]{};
+    for (int index = 0; index < 2; ++index) {
+        const UiLanguage language = index == 0
+            ? UiLanguage::English : UiLanguage::SimplifiedChinese;
+        const wchar_t* summary = index == 1 && chinese
+            ? chinese : UiText(language, english);
+        const wchar_t* format = failure.error == S_OK
+            ? L"%s\r\n\r\nFailed step: %s"
+            : L"%s\r\n\r\nFailed step: %s\r\nDirectX error: 0x%08lX";
+        _snwprintf_s(text[index], _countof(text[index]), _TRUNCATE,
+            UiText(language, format), summary, UiText(language, failure.step),
+            static_cast<unsigned long>(failure.error));
+    }
+    SetStatus(text[0], StatusSeverity::Error, text[1]);
+}
+
 void HostController::RefreshStatusText() {
     const wchar_t* text = language_ == UiLanguage::SimplifiedChinese
         ? statusChinese_ : statusEnglish_;
@@ -328,10 +350,9 @@ void HostController::UpdateStatus() {
         return;
     }
     if (preview_.FailureCount() >= 3) {
-        SetStatus(
+        SetPreviewError(
             L"The preview could not open this GPU format after three attempts. "
-            L"Click Start / Resume to try again.",
-            StatusSeverity::Error);
+            L"Click Start / Resume to try again.");
         return;
     }
     wchar_t text[2][2048]{};
@@ -381,10 +402,13 @@ void HostController::UpdateStatus() {
                        message[0] ? diagnostic : UiText(language, L"Waiting..."));
         }
     }
-    SetStatus(text[0], state == FCS_STATE_ERROR ||
-                        state == FCS_STATE_HOOK_ORDER_LOST
-                    ? StatusSeverity::Error
-                    : StatusSeverity::Info, text[1]);
+    if (state == FCS_STATE_ERROR) {
+        SetPreviewError(text[0], text[1]);
+    } else {
+        SetStatus(text[0], state == FCS_STATE_HOOK_ORDER_LOST
+                        ? StatusSeverity::Error
+                        : StatusSeverity::Info, text[1]);
+    }
 }
 
 void HostController::Tick() {

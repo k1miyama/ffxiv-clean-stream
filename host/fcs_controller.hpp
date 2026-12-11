@@ -66,6 +66,7 @@ private:
     void SetStatus(const wchar_t* text,
                    StatusSeverity severity = StatusSeverity::Info,
                    const wchar_t* chinese = nullptr);
+    void SetPreviewError(const wchar_t* english, const wchar_t* chinese = nullptr);
     void RefreshStatusText();
     void CloseSession();
     void ClosePreviewWindow();

@@ -13,6 +13,12 @@
 
 namespace fcs::host {
 
+struct PreviewFailure {
+    const wchar_t* step = nullptr;
+    // S_OK denotes a validation failure without a DirectX return code.
+    HRESULT error = S_OK;
+};
+
 class PreviewRenderer final {
 public:
     PreviewRenderer() = default;
@@ -23,10 +29,11 @@ public:
 
     void SetOutputWindow(HWND window) { outputWindow_ = window; }
     void Reset();
-    void ResetFailureCount() { viewerFailureCount_ = 0; }
+    void ResetFailureCount() { viewerFailureCount_ = 0; lastFailure_ = {}; }
 
     bool HasDevice() const { return device_ != nullptr; }
     LONG FailureCount() const { return viewerFailureCount_; }
+    const PreviewFailure& LastFailure() const { return lastFailure_; }
     bool HasPendingGpuWork() const {
         if (presentPending_) return true;
         for (UINT slot = 0; slot < FCS_SLOT_COUNT; ++slot) {
@@ -42,7 +49,8 @@ private:
     friend struct PreviewRendererTestAccess;
 
     bool SetupFailed(CaptureSession& session, const StableMetadata& metadata,
-                     StatusSink status, const wchar_t* text);
+                     StatusSink status, const wchar_t* text,
+                     const wchar_t* failedStep, HRESULT error = S_OK);
     bool CreateHostOwnedViewer(CaptureSession& session,
                                const StableMetadata& metadata,
                                StatusSink status);
@@ -51,7 +59,8 @@ private:
                                  StatusSink status);
     bool EnsureViewer(CaptureSession& session, StatusSink status);
     void RequestResourceRecreate(CaptureSession& session, StatusSink status,
-                                 const wchar_t* text);
+                                 const wchar_t* text,
+                                 const wchar_t* failedStep, HRESULT error = S_OK);
     bool PollPlainConsumerAcks(CaptureSession& session, StatusSink status);
     bool PresentPreview(CaptureSession& session, StatusSink status);
 
@@ -76,6 +85,7 @@ private:
     LONG64 consumedSequence_[FCS_SLOT_COUNT]{};
     LONG64 lastPlainPreviewSequence_ = 0;
     LONG viewerFailureCount_ = 0;
+    PreviewFailure lastFailure_{};
     LONG64 ownedHostRequestId_ = 0;
     FcsSharingMode ownedHostSharingMode_ = FCS_SHARING_NONE;
     LONG64 failedHostRequestId_ = 0;

@@ -6,11 +6,13 @@
 #define NOMINMAX
 #include <windows.h>
 #include <commctrl.h>
+#include <d3d11.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <wchar.h>
 
 #include "../host/fcs_controller.hpp"
+#include "../host/fcs_com.hpp"
 #include "../host/fcs_preview_window.hpp"
 #include "../host/fcs_local_monitor.hpp"
 #include "../host/fcs_target.hpp"
@@ -543,6 +545,167 @@ bool ExpectAudioInputs(bool game, bool spotify, const wchar_t* stage) {
     wprintf(L"FAIL: %ls audio relay inputs (running=%u, count=%u, game=%u, Spotify=%u)\n",
             stage, g_audioRunning, g_audioProcessCount, foundGame, foundSpotify);
     return false;
+}
+
+struct RetiredPreviewRing {
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    ID3D11Texture2D* textures[FCS_SLOT_COUNT]{};
+    uint64_t handles[FCS_SLOT_COUNT]{};
+    uint64_t adapterLuid = 0;
+    HRESULT observedFailure = S_OK;
+
+    ~RetiredPreviewRing() {
+        for (auto*& texture : textures) fcs::host::ReleaseCom(texture);
+        fcs::host::ReleaseCom(context);
+        fcs::host::ReleaseCom(device);
+        fcs::host::ReleaseCom(adapter);
+    }
+
+    bool Initialize() {
+        using fcs::host::ReleaseCom;
+        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+            &device, nullptr, &context);
+        if (FAILED(hr)) return false;
+        IDXGIDevice* dxgiDevice = nullptr;
+        hr = device->QueryInterface(__uuidof(IDXGIDevice),
+                                   reinterpret_cast<void**>(&dxgiDevice));
+        if (SUCCEEDED(hr)) hr = dxgiDevice->GetAdapter(&adapter);
+        ReleaseCom(dxgiDevice);
+        DXGI_ADAPTER_DESC adapterDesc{};
+        if (SUCCEEDED(hr)) hr = adapter->GetDesc(&adapterDesc);
+        if (FAILED(hr)) return false;
+        adapterLuid = static_cast<uint32_t>(adapterDesc.AdapterLuid.LowPart) |
+            (static_cast<uint64_t>(static_cast<uint32_t>(adapterDesc.AdapterLuid.HighPart)) << 32);
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = 320;
+        desc.Height = 180;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+        for (UINT slot = 0; slot < FCS_SLOT_COUNT; ++slot) {
+            hr = device->CreateTexture2D(&desc, nullptr, &textures[slot]);
+            IDXGIResource* resource = nullptr;
+            if (SUCCEEDED(hr)) hr = textures[slot]->QueryInterface(
+                __uuidof(IDXGIResource), reinterpret_cast<void**>(&resource));
+            HANDLE handle = nullptr;
+            if (SUCCEEDED(hr)) hr = resource->GetSharedHandle(&handle);
+            ReleaseCom(resource);
+            if (FAILED(hr) || !handle) return false;
+            handles[slot] = reinterpret_cast<uint64_t>(handle);
+        }
+        // Legacy shared handles belong to the textures, not CloseHandle.
+        // Retire the real producer before the consumer sees its last metadata,
+        // as can happen when a producer replaces its ring during reconnect.
+        for (auto*& texture : textures) ReleaseCom(texture);
+        ReleaseCom(context);
+        ReleaseCom(device);
+        hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+            &device, nullptr, &context);
+        if (FAILED(hr)) return false;
+        ID3D11Texture2D* opened = nullptr;
+        observedFailure = device->OpenSharedResource(
+            reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handles[0])),
+            __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&opened));
+        ReleaseCom(opened);
+        return FAILED(observedFailure);
+    }
+};
+
+bool VerifyPreviewSetupDiagnostic(HWND control, fcs::host::HostController& controller) {
+    using namespace fcs::host;
+    RetiredPreviewRing producer;
+    HANDLE mapping = nullptr;
+    FcsIpcV1* ipc = nullptr;
+    bool passed = false;
+    const HWND start = GetDlgItem(control, 1001);
+    const HWND copy = GetDlgItem(control, 1007);
+    const HWND status = GetDlgItem(control, 1004);
+    do {
+        if (!producer.Initialize()) {
+            wprintf(L"FAIL: could not reproduce a retired shared texture on the real GPU\n");
+            break;
+        }
+        // This is a fresh fixture session after the earlier lifecycle assertions.
+        g_injectCalls = 0;
+        for (UINT index = 0; index < controller.AudioSources().count; ++index) {
+            if (!controller.SetAudioSourceSelected(index, false)) return false;
+        }
+        if (!DispatchControlNotification(control, start, BN_CLICKED) ||
+            !OpenCaptureIpc(mapping, ipc)) break;
+        for (LONG64 attempt = 1; attempt <= 3; ++attempt) {
+            InterlockedExchange64(&ipc->generation, attempt * 2 - 1);
+            ipc->adapterLuid = producer.adapterLuid;
+            ipc->width = 320;
+            ipc->height = 180;
+            ipc->format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            ipc->sampleCount = 1;
+            ipc->sharingMode = FCS_SHARING_LEGACY_HANDLE;
+            for (UINT slot = 0; slot < FCS_SLOT_COUNT; ++slot) {
+                ipc->sharedHandles[slot] = producer.handles[slot];
+            }
+            InterlockedAnd(&ipc->command, ~static_cast<LONG>(FCS_COMMAND_RECREATE_RESOURCES));
+            InterlockedExchange64(&ipc->generation, attempt * 2);
+            InterlockedExchange(&ipc->state, FCS_STATE_STREAMING);
+            // Cross the documented 500 ms status refresh interval so the
+            // terminal summary, rather than only transient setup text, is read.
+            Sleep(510);
+            controller.Tick();
+        }
+        wchar_t expectedCode[16]{};
+        swprintf_s(expectedCode, L"0x%08lX", static_cast<unsigned long>(producer.observedFailure));
+        wprintf(L"Observed retired texture failure: ID3D11Device::OpenSharedResource %ls\n", expectedCode);
+        bool preserved = true;
+        const UiLanguage languages[]{UiLanguage::English, UiLanguage::SimplifiedChinese};
+        for (const UiLanguage language : languages) {
+            if (!SwitchLanguage(control, controller, language)) {
+                preserved = false;
+                break;
+            }
+            Sleep(510);
+            controller.Tick();
+            wchar_t displayed[2048]{};
+            GetWindowTextW(status, displayed, _countof(displayed));
+            const LONG writes = g_clipboardWrites;
+            if (!IsWindowEnabled(copy) ||
+                !DispatchControlNotification(control, copy, BN_CLICKED) ||
+                g_clipboardWrites != writes + 1 ||
+                !wcsstr(g_clipboardText, L"ID3D11Device::OpenSharedResource") ||
+                !wcsstr(g_clipboardText, expectedCode) ||
+                !wcsstr(g_clipboardText, language == UiLanguage::English
+                    ? L"Failed step:" : L"失败步骤：") ||
+                !wcsstr(displayed, L"ID3D11Device::OpenSharedResource") ||
+                !wcsstr(displayed, expectedCode)) {
+                wprintf(L"FAIL: terminal preview failure lost its actual step/HRESULT in %ls\n",
+                        language == UiLanguage::English ? L"English" : L"Simplified Chinese");
+                preserved = false;
+                break;
+            }
+        }
+        if (!preserved) break;
+        InterlockedExchange(&ipc->state, FCS_STATE_INJECTED);
+        if (!DispatchControlNotification(control, start, BN_CLICKED)) break;
+        Sleep(510);
+        controller.Tick();
+        const LONG writes = g_clipboardWrites;
+        DispatchControlNotification(control, copy, BN_CLICKED);
+        if (IsWindowEnabled(copy) || g_clipboardWrites != writes) {
+            wprintf(L"FAIL: a new preview retry exposed stale failure details\n");
+            break;
+        }
+        passed = ExpectHidden(controller.PreviewWindow(), L"diagnostic preview");
+    } while (false);
+    controller.EndCapture();
+    if (ipc) UnmapViewOfFile(ipc);
+    if (mapping) CloseHandle(mapping);
+    return passed;
 }
 
 } // namespace
@@ -1321,6 +1484,7 @@ int main() {
         wprintf(L"FAIL: saved Simplified Chinese startup\n");
         passed = false;
     }
+    if (reopenedControl && !VerifyPreviewSetupDiagnostic(reopenedControl, reopened)) passed = false;
     if (reopenedControl) DestroyWindow(reopenedControl);
     reopened.Shutdown();
     DestroyWindow(g_dummyTarget);
