@@ -22,6 +22,10 @@ Do not select the game, your whole screen, or the controls window. Check that th
 
 If the app cannot access FFXIV, close it, right-click `FfxivCleanStream.exe`, and choose **Run as administrator**.
 
+## How it works
+
+<img src="assets/diagrams/capture-en.png" width="670" alt="Clean Stream copies the game frame before supported overlays are drawn. The overlays stay visible in your game window.">
+
 ## Window size and controls
 
 - Choose **Match game**, **1920 × 1080**, or **1280 × 720** in the window-size list.
