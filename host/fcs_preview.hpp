@@ -24,6 +24,16 @@ struct PreviewFailure {
     UINT gpuDeviceId = 0;
 };
 
+struct PreviewPresentStats {
+    LONG64 epochQpc = 0;
+    uint64_t accepted = 0;
+    uint64_t busyRetries = 0;
+    bool hasSwapDescription = false;
+    DXGI_SWAP_EFFECT swapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    UINT swapFlags = 0;
+    UINT presentFlags = 0;
+};
+
 class PreviewRenderer final {
 public:
     PreviewRenderer() = default;
@@ -39,6 +49,7 @@ public:
     bool HasDevice() const { return device_ != nullptr; }
     LONG FailureCount() const { return viewerFailureCount_; }
     const PreviewFailure& LastFailure() const { return lastFailure_; }
+    PreviewPresentStats PresentStats() const;
     bool HasPendingGpuWork() const {
         if (presentPending_) return true;
         for (UINT slot = 0; slot < FCS_SLOT_COUNT; ++slot) {
@@ -104,6 +115,7 @@ private:
     LONG64 ownedHostRequestId_ = 0;
     FcsSharingMode ownedHostSharingMode_ = FCS_SHARING_NONE;
     LONG64 failedHostRequestId_ = 0;
+    PreviewPresentStats presentStats_{};
 };
 
 } // namespace fcs::host

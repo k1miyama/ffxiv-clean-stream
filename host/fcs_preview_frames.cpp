@@ -60,7 +60,10 @@ bool PreviewRenderer::PollPlainConsumerAcks(CaptureSession& session,
 bool PreviewRenderer::PresentPreview(CaptureSession& session, StatusSink status) {
     if (!presentPending_) return true;
     const HRESULT present = previewSwap_->Present(0, presentFlags_);
-    if (present == DXGI_ERROR_WAS_STILL_DRAWING) return true;
+    if (present == DXGI_ERROR_WAS_STILL_DRAWING) {
+        ++presentStats_.busyRetries;
+        return true;
+    }
     if (FAILED(present)) {
         RequestResourceRecreate(
             session, status,
@@ -71,6 +74,8 @@ bool PreviewRenderer::PresentPreview(CaptureSession& session, StatusSink status)
             L"IDXGISwapChain::Present", present);
         return false;
     }
+    // A positive status such as OCCLUDED is not an accepted visible frame.
+    if (present == S_OK) ++presentStats_.accepted;
     presentPending_ = false;
     return true;
 }
@@ -97,7 +102,8 @@ void PreviewRenderer::ConsumeFrames(CaptureSession& session,
         return;
     }
     const bool plainLegacy =
-        boundMode == FCS_SHARING_LEGACY_PLAIN_HANDLE;
+        boundMode == FCS_SHARING_LEGACY_PLAIN_HANDLE ||
+        boundMode == FCS_SHARING_HOST_VULKAN_NT;
     if (plainLegacy &&
         ipc->resourceRequestId != openResourceRequestId_) {
         return;

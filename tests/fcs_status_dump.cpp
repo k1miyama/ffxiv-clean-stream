@@ -44,6 +44,7 @@ const wchar_t* SharingModeName(uint32_t mode) {
         case FCS_SHARING_NT_NAME: return L"NT named handle";
         case FCS_SHARING_LEGACY_HANDLE: return L"legacy DXGI handle";
         case FCS_SHARING_HOST_NT_NAME: return L"host-owned NT named handle";
+        case FCS_SHARING_HOST_VULKAN_NT: return L"host-owned Vulkan NT GPU surfaces";
         case FCS_SHARING_HOST_REQUEST: return L"host-owned ring requested";
         case FCS_SHARING_HOST_LEGACY_HANDLE: return L"host-owned legacy DXGI handle";
         case FCS_SHARING_LEGACY_PLAIN_HANDLE: return L"plain legacy DXGI handle";

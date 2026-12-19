@@ -22,6 +22,7 @@ const wchar_t* SharingModeName(FcsSharingMode mode) {
     case FCS_SHARING_HOST_LEGACY_HANDLE: return L"preview legacy";
     case FCS_SHARING_LEGACY_PLAIN_HANDLE: return L"producer plain legacy";
     case FCS_SHARING_READBACK_MEMORY: return L"compatibility frame copying";
+    case FCS_SHARING_HOST_VULKAN_NT: return L"DXVK native GPU sharing";
     }
     return L"unknown";
 }
@@ -42,7 +43,7 @@ HostController::HostController(HINSTANCE instance)
 
 HostController::HostController(HINSTANCE instance,
                                ClipboardWriter clipboardWriter,
-                               ErrorReportPathChooser reportPathChooser)
+                               CaptureReportPathChooser reportPathChooser)
     : instance_(instance ? instance : GetModuleHandleW(nullptr)),
       clipboardWriter_(clipboardWriter ? clipboardWriter
                                        : &CopyUnicodeTextToClipboard),
@@ -290,8 +291,8 @@ void HostController::RefreshStatusText() {
         EnableWindow(copyErrorButton_, isError && copyableError_[0]);
     }
     if (saveErrorButton_) {
-        SetWindowTextW(saveErrorButton_, UiText(language_, L"Save error"));
-        EnableWindow(saveErrorButton_, videoError && copyableError_[0]);
+        SetWindowTextW(saveErrorButton_, UiText(language_, L"Save report"));
+        EnableWindow(saveErrorButton_, CanSaveCaptureReport());
     }
     if (statusLabel_) SetWindowTextW(statusLabel_, text);
 }
@@ -305,8 +306,8 @@ void HostController::CopyErrorToClipboard() {
                                     : nullptr;
     bool copied = false;
     if (statusSeverity_ == StatusSeverity::Error) {
-        wchar_t report[kCaptureErrorReportChars]{};
-        BuildErrorReport(report, _countof(report));
+        wchar_t report[kCaptureReportChars]{};
+        BuildCaptureReport(report, _countof(report));
         copied = clipboardWriter_ && clipboardWriter_(owner, report);
     } else {
         copied = clipboardWriter_ && clipboardWriter_(owner, copyableError_);
@@ -315,24 +316,129 @@ void HostController::CopyErrorToClipboard() {
                    UiText(language_, copied ? L"Copied!" : L"Copy failed"));
 }
 
-void HostController::BuildErrorReport(wchar_t* report, size_t reportChars) {
-    wcsncpy_s(report, reportChars, copyableError_, _TRUNCATE);
+bool HostController::CanSaveCaptureReport() const {
+    return statusSeverity_ == StatusSeverity::Error ||
+        (HasPreviewWindow() && session_.Data() && session_.TargetIsAlive());
+}
+
+HostController::CaptureReportSample HostController::SampleCaptureReport() const {
+    CaptureReportSample sample{};
+    sample.targetPid = session_.TargetPid();
+    sample.preview = preview_.PresentStats();
+    const FcsIpcV1* ipc = session_.Data();
+    if (ipc) {
+        sample.state = ipc->state;
+        sample.stopped = ipc->stopRequested;
+        sample.presents = ipc->presentCount;
+        sample.submissions = ipc->copiesSubmitted;
+        sample.busyDrops = ipc->busyDropped;
+    }
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    sample.qpc = now.QuadPart;
+    sample.coherent = ipc && HasPreviewWindow() && session_.TargetIsAlive();
+    return sample;
+}
+
+void HostController::BuildCaptureReport(wchar_t* report, size_t reportChars) {
+    const wchar_t* videoStatus = language_ == UiLanguage::SimplifiedChinese
+        ? statusChinese_ : statusEnglish_;
+    wcsncpy_s(report, reportChars, videoStatus, _TRUNCATE);
+    SYSTEMTIME utc{};
+    GetSystemTime(&utc);
+    const CaptureReportSample sample = SampleCaptureReport();
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    const PreviewPresentStats& previewStats = sample.preview;
+    StableMetadata metadata{};
+    const bool hasMetadata = session_.ReadStableMetadata(metadata);
+    const FcsIpcV1* ipc = session_.Data();
+    const LONG state = sample.state;
+    const LONG stopped = sample.stopped;
+    const LONG error = ipc ? ipc->lastError : S_OK;
+    const LONG64 presents = sample.presents;
+    const LONG64 copies = sample.submissions;
+    const LONG64 busy = sample.busyDrops;
+    const LONG64 frame = ipc ? ipc->frameId : 0;
+    const LONG64 lastFrame = ipc ? ipc->qpcLastFrame : 0;
+    const bool targetAlive = session_.TargetIsAlive();
+    OSVERSIONINFOW windowsVersion{};
+    const bool hasWindowsVersion = ReadWindowsVersion(windowsVersion);
+    auto append = [&](const wchar_t* pattern, auto... values) {
+        const size_t used = wcslen(report);
+        if (used < reportChars - 1) {
+            _snwprintf_s(report + used, reportChars - used, _TRUNCATE,
+                UiText(language_, pattern), values...);
+        }
+    };
+    append(L"\r\n\r\nReport snapshot UTC: %04u-%02u-%02uT%02u:%02u:%02u.%03uZ\r\n",
+        static_cast<UINT>(utc.wYear), static_cast<UINT>(utc.wMonth), static_cast<UINT>(utc.wDay),
+        static_cast<UINT>(utc.wHour), static_cast<UINT>(utc.wMinute), static_cast<UINT>(utc.wSecond),
+        static_cast<UINT>(utc.wMilliseconds));
+    append(L"Snapshot QPC: %lld\r\nQPC frequency: %lld\r\n", sample.qpc, frequency.QuadPart);
+    append(L"Capture target PID: %lu; controller PID: %lu\r\n", session_.TargetPid(), GetCurrentProcessId());
+    append(L"Capture state: %ld; stopped: %ld; HRESULT: 0x%08lX\r\n", state, stopped,
+        static_cast<unsigned long>(error));
+    if (hasWindowsVersion) {
+        append(L"Windows: %lu.%lu.%lu\r\n", windowsVersion.dwMajorVersion,
+            windowsVersion.dwMinorVersion, windowsVersion.dwBuildNumber);
+    } else {
+        append(L"Windows: unavailable\r\n");
+    }
+    if (hasMetadata) {
+        append(L"Sharing mode: %u (%s)\r\nFrame: %ux%u; Format: %u; samples: %u\r\n",
+            static_cast<UINT>(metadata.sharingMode), UiText(language_, SharingModeName(metadata.sharingMode)),
+            metadata.width, metadata.height, static_cast<UINT>(metadata.format), metadata.sampleCount);
+        append(L"Resource request: %lld; generation: %lld\r\n", metadata.resourceRequestId, metadata.generation);
+    } else {
+        append(L"Capture metadata: unavailable\r\n");
+    }
+    append(L"Producer Presents: %lld\r\nCapture submissions: %lld\r\nProducer busy drops: %lld\r\n"
+           L"Published frame ID: %lld\r\nLast frame QPC: %lld\r\n", presents, copies, busy, frame, lastFrame);
+    append(L"Preview statistics epoch QPC: %lld\r\nAccepted preview Presents (S_OK): %llu\r\n"
+           L"Busy preview Present retries: %llu\r\n", previewStats.epochQpc,
+        static_cast<unsigned long long>(previewStats.accepted),
+        static_cast<unsigned long long>(previewStats.busyRetries));
+    if (previewStats.hasSwapDescription) {
+        append(L"Preview swap effect: %u; swap flags: 0x%08X; Present flags: 0x%08X\r\n",
+            static_cast<UINT>(previewStats.swapEffect), previewStats.swapFlags, previewStats.presentFlags);
+    } else {
+        append(L"Preview swap chain: unavailable\r\n");
+    }
+    if (previousReportCompleted_.coherent) {
+        const CaptureReportSample& previous = previousReportCompleted_;
+        append(L"\r\nComparison interval: previous report completion to current snapshot\r\n"
+               L"Previous report completion QPC: %lld\r\nPrevious completion target PID: %lu\r\n"
+               L"Previous completion state: %ld; stopped: %ld\r\n"
+               L"Previous completion Producer Presents: %lld\r\nPrevious completion capture submissions: %lld\r\n"
+               L"Previous completion producer busy drops: %lld\r\nPrevious completion preview epoch QPC: %lld\r\n"
+               L"Previous completion accepted preview Presents (S_OK): %llu\r\nPrevious completion busy Present retries: %llu\r\n",
+            previous.qpc, previous.targetPid, previous.state, previous.stopped,
+            previous.presents, previous.submissions, previous.busyDrops, previous.preview.epochQpc,
+            static_cast<unsigned long long>(previous.preview.accepted),
+            static_cast<unsigned long long>(previous.preview.busyRetries));
+        append(L"This interval excludes the previous report's runtime inventory, Save dialog and file I/O. "
+               L"Use it only when the target, preview epoch and capture state match and capture stayed unchanged.\r\n");
+    }
+    append(L"Counters are cumulative within their session/resource epoch; compare reports only when the target and epoch match. "
+           L"Accepted Presents are not viewer-delivered frames; busy retries are not dropped-frame counts.\r\n");
     AppendCaptureRuntimeDiagnostics(
-        session_.TargetIsAlive() ? session_.TargetPid() : 0,
+        targetAlive ? session_.TargetPid() : 0,
         language_, report, reportChars);
 }
 
-void HostController::SaveErrorToFile() {
+void HostController::SaveReportToFile() {
     if (shuttingDown_ || !saveErrorButton_ || !IsWindow(saveErrorButton_) ||
-        statusSeverity_ != StatusSeverity::Error || !copyableError_[0]) return;
+        !CanSaveCaptureReport()) return;
     const HWND owner = statusLabel_ ? GetAncestor(statusLabel_, GA_ROOT) : nullptr;
     // The Save dialog runs a nested message loop. Capture this report before
     // it opens so a later status update cannot replace the chosen error.
-    wchar_t report[kCaptureErrorReportChars]{};
-    BuildErrorReport(report, _countof(report));
-    const HRESULT result = SaveCaptureErrorReport(owner, language_, report, reportPathChooser_);
+    wchar_t report[kCaptureReportChars]{};
+    BuildCaptureReport(report, _countof(report));
+    const HRESULT result = SaveCaptureReport(owner, language_, report, reportPathChooser_);
     SetWindowTextW(saveErrorButton_, UiText(language_, result == S_OK ? L"Saved!"
-        : result == S_FALSE ? L"Save error" : L"Save failed"));
+        : result == S_FALSE ? L"Save report" : L"Save failed"));
+    previousReportCompleted_ = SampleCaptureReport();
 }
 
 void HostController::CloseSession() {

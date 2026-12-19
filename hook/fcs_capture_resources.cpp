@@ -257,6 +257,7 @@ bool EnsureCaptureResources(IDXGISwapChain* swap, const D3D11_TEXTURE2D_DESC& de
                g_captureState.sharingMode == FCS_SHARING_HOST_NT_NAME ||
                g_captureState.sharingMode == FCS_SHARING_HOST_LEGACY_HANDLE ||
                g_captureState.sharingMode == FCS_SHARING_LEGACY_PLAIN_HANDLE ||
+               g_captureState.sharingMode == FCS_SHARING_HOST_VULKAN_NT ||
                g_captureState.sharingMode == FCS_SHARING_READBACK_MEMORY;
     }
     InvalidatePublishedResources();

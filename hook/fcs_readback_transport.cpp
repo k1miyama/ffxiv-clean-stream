@@ -27,7 +27,7 @@ bool CreateReadbackSlot(UINT slot, LONG64 ringId, const D3D11_TEXTURE2D_DESC& de
         &query, &g_captureState.plainProducerQueries[slot]);
     if (FAILED(result)) return FailReadback(result, L"ID3D11Device::CreateQuery");
 
-    swprintf_s(name, L"Local\\FCS6.Readback.%lu.%I64x.%u",
+    swprintf_s(name, L"Local\\FCS7.Readback.%lu.%I64x.%u",
         static_cast<unsigned long>(GetCurrentProcessId()),
         static_cast<unsigned long long>(ringId), slot);
     const uint64_t mappedBytes = sizeof(FcsReadbackHeader) + payloadBytes;
@@ -62,12 +62,21 @@ bool CreateReadbackSlot(UINT slot, LONG64 ringId, const D3D11_TEXTURE2D_DESC& de
 
 } // namespace
 
-bool ActivateReadbackFallback() {
+bool ActivateReadbackFallback(bool skipVulkan) {
     const uint64_t payloadBytes = FcsReadbackPayloadBytes(g_captureState.width,
         g_captureState.height, g_captureState.transportFormat);
     if (!g_captureState.device || !g_captureState.context || !g_ipcState.ipc ||
         !payloadBytes) {
         return FailReadback(E_INVALIDARG, L"Validate compatibility frame description");
+    }
+    const LONG commands = g_ipcState.ipc->command;
+    if (!skipVulkan && !(commands & (FCS_COMMAND_REJECT_VULKAN |
+                                     FCS_COMMAND_TEST_REJECT_VULKAN)) &&
+        CanUseVulkanTransport(g_captureState.device, g_captureState.transportFormat,
+                              g_captureState.sourceSamples)) {
+        ReleaseSharedRing();
+        PublishHostResourceRequest(FCS_SHARING_HOST_VULKAN_NT);
+        return false;
     }
     ReleaseSharedRing();
     InterlockedOr(&g_ipcState.ipc->command, FCS_COMMAND_REJECT_PRODUCER_PLAIN);

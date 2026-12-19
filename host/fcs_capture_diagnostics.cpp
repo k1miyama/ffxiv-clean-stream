@@ -259,12 +259,12 @@ void WriteDisplayDrivers(ReportWriter& writer) {
     ReleaseCom(factory);
 }
 
-HRESULT ChooseErrorReportPath(HWND owner, UiLanguage language,
+HRESULT ChooseCaptureReportPath(HWND owner, UiLanguage language,
                             wchar_t* path, size_t pathChars) {
     SYSTEMTIME now{};
     GetLocalTime(&now);
     if (_snwprintf_s(path, pathChars, _TRUNCATE,
-        L"FfxivCleanStream-error-%04u%02u%02u-%02u%02u%02u.txt",
+        L"FfxivCleanStream-report-%04u%02u%02u-%02u%02u%02u.txt",
         static_cast<UINT>(now.wYear), static_cast<UINT>(now.wMonth),
         static_cast<UINT>(now.wDay), static_cast<UINT>(now.wHour),
         static_cast<UINT>(now.wMinute), static_cast<UINT>(now.wSecond)) < 0) {
@@ -277,7 +277,7 @@ HRESULT ChooseErrorReportPath(HWND owner, UiLanguage language,
     dialog.nFilterIndex = 1;
     dialog.lpstrFile = path;
     dialog.nMaxFile = static_cast<DWORD>(pathChars);
-    dialog.lpstrTitle = UiText(language, L"Save error report");
+    dialog.lpstrTitle = UiText(language, L"Save capture report");
     dialog.lpstrDefExt = L"txt";
     dialog.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST |
         OFN_NOCHANGEDIR;
@@ -313,12 +313,12 @@ void AppendCaptureRuntimeDiagnostics(DWORD gamePid, UiLanguage language,
     WriteDisplayDrivers(writer);
 }
 
-HRESULT SaveCaptureErrorReport(HWND owner, UiLanguage language,
+HRESULT SaveCaptureReport(HWND owner, UiLanguage language,
                               const wchar_t* report,
-                              ErrorReportPathChooser chooser) {
+                              CaptureReportPathChooser chooser) {
     if (!report) return E_INVALIDARG;
     wchar_t path[MAX_PATH]{};
-    const HRESULT selected = (chooser ? chooser : ChooseErrorReportPath)(
+    const HRESULT selected = (chooser ? chooser : ChooseCaptureReportPath)(
         owner, language, path, _countof(path));
     if (selected != S_OK) return selected;
     if (!path[0] || wcsnlen_s(path, _countof(path)) == _countof(path)) {

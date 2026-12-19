@@ -3,6 +3,7 @@
 namespace fcs::hook {
 
 void ReleaseSharedRing() {
+    RetireVulkanTransport();
     for (UINT i = 0; i < FCS_SLOT_COUNT; ++i) {
         if (g_captureState.readbackViews[i]) {
             UnmapViewOfFile(g_captureState.readbackViews[i]);
@@ -100,7 +101,7 @@ HRESULT CreateNtSharedRing(const D3D11_TEXTURE2D_DESC& sharedDesc,
             ReleaseCom(resource);
             return hr;
         }
-        swprintf_s(resourceNames[i], 96, L"Local\\FCS6.Texture.%lu.%I64x.%u",
+        swprintf_s(resourceNames[i], 96, L"Local\\FCS7.Texture.%lu.%I64x.%u",
                    static_cast<unsigned long>(GetCurrentProcessId()),
                    static_cast<unsigned long long>(nonce.QuadPart), i);
         hr = resource->CreateSharedHandle(

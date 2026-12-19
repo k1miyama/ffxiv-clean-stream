@@ -123,12 +123,13 @@ void LayoutControls(HWND window) {
     }
     y += ((3 + columns - 1) / columns) * 46;
     const int utilityWidth = (width - gap) / 2;
-    const int errorButtonWidth = (utilityWidth - gap) / 2;
+    const int reportButtonsWidth = utilityWidth + 12;
+    const int errorButtonWidth = (reportButtonsWidth - gap) / 2;
     MoveControl(window, IDC_COPY_ERROR, margin, y, errorButtonWidth, 34);
     MoveControl(window, IDC_SAVE_ERROR, margin + errorButtonWidth + gap, y,
-                utilityWidth - errorButtonWidth - gap, 34);
-    MoveControl(window, IDC_WINDOW_SIZE, margin + utilityWidth + gap, y,
-                utilityWidth, 170);
+                reportButtonsWidth - errorButtonWidth - gap, 34);
+    MoveControl(window, IDC_WINDOW_SIZE, margin + reportButtonsWidth + gap, y,
+                width - reportButtonsWidth - gap, 170);
     y += 46 + 8;
     HostController* controller = ControllerForWindow(window);
     const UiLanguage language = controller ? controller->Language() : UiLanguage::English;
@@ -256,7 +257,7 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
         SendMessageW(copyError, WM_SETFONT,
                      reinterpret_cast<WPARAM>(font), TRUE);
         HWND saveError = CreateWindowExW(
-            0, L"BUTTON", L"Save error",
+            0, L"BUTTON", L"Save report",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_DISABLED, 464, 140, 198, 34, window,
             reinterpret_cast<HMENU>(IDC_SAVE_ERROR), instance, nullptr);
         SendMessageW(saveError, WM_SETFONT,
@@ -364,7 +365,7 @@ LRESULT CALLBACK ControlWindowProc(HWND window, UINT message, WPARAM wParam,
             controller->CopyErrorToClipboard();
         }
         if (LOWORD(wParam) == IDC_SAVE_ERROR && HIWORD(wParam) == BN_CLICKED) {
-            controller->SaveErrorToFile();
+            controller->SaveReportToFile();
         }
         if (LOWORD(wParam) == IDC_AUDIO_REFRESH && HIWORD(wParam) == BN_CLICKED) {
             controller->RefreshAudioSources();

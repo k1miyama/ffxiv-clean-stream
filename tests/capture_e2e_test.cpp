@@ -167,6 +167,16 @@ void ReportViewerStatus(void*, const wchar_t* text, fcs::host::StatusSeverity) {
     wprintf(L"Viewer: %ls\n", text);
 }
 
+bool PumpViewerMessages() {
+    MSG message{};
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+        if (message.message == WM_QUIT) return false;
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    return true;
+}
+
 bool WaitForViewerFrame(fcs::host::CaptureSession& session,
                        fcs::host::PreviewRenderer& renderer,
                        ViewerSnapshot& snapshot, FcsTestGameIpc* game,
@@ -178,6 +188,7 @@ bool WaitForViewerFrame(fcs::host::CaptureSession& session,
     const fcs::host::StatusSink status{nullptr, &ReportViewerStatus};
     const ULONGLONG deadline = GetTickCount64() + 12000;
     while (GetTickCount64() < deadline) {
+        if (!PumpViewerMessages()) return false;
         renderer.ServiceHostResourceRequest(session, status);
         renderer.ConsumeFrames(session, status);
         if (capture->state == FCS_STATE_ERROR || game->state == FCS_TEST_GAME_ERROR) break;
@@ -204,6 +215,18 @@ bool WaitForViewerFrame(fcs::host::CaptureSession& session,
         WaitForSingleObject(session.FrameEvent(), 10);
     }
     const auto& failure = renderer.LastFailure();
+    wprintf(L"Viewer timeout detail: wanted=%ux%u; capture=%ux%u generation=%lld request=%lld; "
+        L"game frames=%lld state=%ld resized=%ldx%ld count=%ld; "
+        L"device=%u copies=%lld drops=%lld command=0x%08lX\n",
+        width, height, capture->width, capture->height, capture->generation,
+        capture->resourceRequestId, game->gameFrames, game->state,
+        game->resizedWidth, game->resizedHeight, game->resizeCompleted,
+        renderer.HasDevice() ? 1u : 0u, capture->copiesSubmitted, capture->busyDropped,
+        static_cast<unsigned long>(capture->command));
+    for (UINT slot = 0; slot < FCS_SLOT_COUNT; ++slot) {
+        wprintf(L"Slot %u: sequence=%lld ACK=%lld ACK ring=%lld\n", slot,
+            capture->slotSequence[slot], capture->slotAckSequence[slot], capture->slotAckRingId[slot]);
+    }
     wprintf(L"FAIL: %ls preview did not recover (mode=%u state=%ld frame=%lld, failures=%ld, step=%ls, HRESULT=0x%08lX)\n",
         phase, capture->sharingMode, capture->state, capture->frameId,
         renderer.FailureCount(), failure.step ? failure.step : L"none",
@@ -315,9 +338,10 @@ bool WaitForReadback(fcs::host::CaptureSession& session,
                      fcs::host::PreviewRenderer& renderer,
                      ViewerSnapshot& snapshot, FcsTestGameIpc* game,
                      UINT width, UINT height, LONG64 previousFrame,
-                     const wchar_t* phase) {
+                     const wchar_t* phase,
+                     FcsSharingMode expectedMode = FCS_SHARING_READBACK_MEMORY) {
     return WaitForViewerFrame(session, renderer, snapshot, game, width, height,
-        previousFrame, false, phase, true, FCS_SHARING_READBACK_MEMORY);
+        previousFrame, false, phase, true, expectedMode);
 }
 
 bool PauseReadback(fcs::host::CaptureSession& session,
@@ -327,6 +351,7 @@ bool PauseReadback(fcs::host::CaptureSession& session,
     snapshot.Reset();
     const ULONGLONG deadline = GetTickCount64() + 2000;
     while (GetTickCount64() < deadline) {
+        if (!PumpViewerMessages()) return false;
         if (session.Data()->state == FCS_STATE_PAUSED) return true;
         Sleep(5);
     }
@@ -337,19 +362,21 @@ bool PauseReadback(fcs::host::CaptureSession& session,
 bool ResumeReadback(fcs::host::CaptureSession& session,
                     fcs::host::PreviewRenderer& renderer,
                     ViewerSnapshot& snapshot, FcsTestGameIpc* game,
-                    bool realDxvk, const wchar_t* phase) {
+                    bool realDxvk, const wchar_t* phase,
+                    FcsSharingMode expectedMode = FCS_SHARING_READBACK_MEMORY) {
     const LONG64 previous = session.Data()->frameId;
     if (!realDxvk) InterlockedOr(&session.Data()->command, kReadbackViewerFaults);
     renderer.ResetFailureCount();
     session.Resume();
     return WaitForReadback(session, renderer, snapshot, game,
-        2560, 1361, previous, phase);
+        2560, 1361, previous, phase, expectedMode);
 }
 
 bool MeasureReadbackPerformance(fcs::host::CaptureSession& session,
                                 fcs::host::PreviewRenderer& renderer,
                                 ViewerSnapshot& snapshot, FcsTestGameIpc* game,
-                                bool realDxvk) {
+                                bool realDxvk,
+                                FcsSharingMode expectedMode = FCS_SHARING_READBACK_MEMORY) {
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
     const fcs::host::StatusSink status{nullptr, &ReportViewerStatus};
@@ -360,6 +387,7 @@ bool MeasureReadbackPerformance(fcs::host::CaptureSession& session,
         QueryPerformanceCounter(&started);
         LONG64 beforeGame = game->gameFrames;
         for (;;) {
+            if (!PumpViewerMessages()) return false;
             Sleep(5);
             QueryPerformanceCounter(&finished);
             if (finished.QuadPart - started.QuadPart >= frequency.QuadPart) break;
@@ -368,12 +396,13 @@ bool MeasureReadbackPerformance(fcs::host::CaptureSession& session,
         const double baselineSeconds = static_cast<double>(finished.QuadPart - started.QuadPart) /
             static_cast<double>(frequency.QuadPart);
         if (!ResumeReadback(session, renderer, snapshot, game, realDxvk,
-                L"Readback performance resume")) return false;
+                L"Readback performance resume", expectedMode)) return false;
         // The snapshot wrapper remains in the public Present path, but its
         // additional staging copy is disabled throughout the timed workload.
         snapshot.probe->captureSnapshots = false;
         const ULONGLONG warmDeadline = GetTickCount64() + 200;
         while (GetTickCount64() < warmDeadline) {
+            if (!PumpViewerMessages()) return false;
             renderer.ServiceHostResourceRequest(session, status);
             renderer.ConsumeFrames(session, status);
             WaitForSingleObject(session.FrameEvent(), 1);
@@ -384,6 +413,7 @@ bool MeasureReadbackPerformance(fcs::host::CaptureSession& session,
         LONG64 lastFrame = session.Data()->frameId;
         QueryPerformanceCounter(&started);
         for (;;) {
+            if (!PumpViewerMessages()) return false;
             renderer.ServiceHostResourceRequest(session, status);
             renderer.ConsumeFrames(session, status);
             const LONG64 frame = session.Data()->frameId;
@@ -411,14 +441,83 @@ bool MeasureReadbackPerformance(fcs::host::CaptureSession& session,
             static_cast<double>(capturedFrames) / capturedSeconds,
             static_cast<double>(copies) / capturedSeconds, drops, hookMicros);
         if (baselineFrames <= 0 || capturedFrames <= 0 || copies <= 0 ||
-            session.Data()->sharingMode != FCS_SHARING_READBACK_MEMORY ||
+            session.Data()->sharingMode != expectedMode ||
             !WaitForReadback(session, renderer, snapshot, game, 2560, 1361,
-                lastFrame, L"Post-measurement complete pixels")) return false;
+                lastFrame, L"Post-measurement complete pixels", expectedMode)) return false;
     }
     return true;
 }
 
-int RunReadbackFallback(bool realDxvk) {
+bool WaitForVulkanBackpressure(fcs::host::CaptureSession& session, FcsTestGameIpc* game) {
+    FcsIpcV1* capture = session.Data();
+    const LONG64 generation = capture->generation;
+    const LONG64 ring = capture->resourceRequestId;
+    const ULONGLONG deadline = GetTickCount64() + 5000;
+    bool sawFullRing = false;
+    LONG64 beforeGame = 0, beforeDrops = 0;
+    while (GetTickCount64() < deadline) {
+        if (!PumpViewerMessages()) return false;
+        if (capture->state == FCS_STATE_ERROR || game->state == FCS_TEST_GAME_ERROR ||
+            capture->generation != generation || capture->resourceRequestId != ring ||
+            (generation & 1)) break;
+        if (!sawFullRing) {
+            bool full = true;
+            for (UINT slot = 0; slot < FCS_SLOT_COUNT; ++slot) {
+                const LONG64 sequence = capture->slotSequence[slot];
+                if (sequence <= 0 || (capture->slotAckSequence[slot] == sequence &&
+                        capture->slotAckRingId[slot] == ring)) full = false;
+            }
+            MemoryBarrier();
+            if (full && capture->generation == generation &&
+                capture->resourceRequestId == ring) {
+                sawFullRing = true;
+                beforeGame = game->gameFrames;
+                beforeDrops = capture->busyDropped;
+            }
+        } else if (game->gameFrames > beforeGame && capture->busyDropped > beforeDrops) {
+            wprintf(L"PASS: full Vulkan ring drops capture work while the game progresses\n");
+            return true;
+        }
+        Sleep(5);
+    }
+    wprintf(L"FAIL: Vulkan backpressure (full=%u, generation=%lld/%lld, ring=%lld/%lld, "
+        L"game=%lld/%lld, drops=%lld/%lld, state=%ld, game state=%ld)\n",
+        sawFullRing ? 1u : 0u, capture->generation, generation,
+        capture->resourceRequestId, ring, game->gameFrames, beforeGame,
+        capture->busyDropped, beforeDrops, capture->state, game->state);
+    return false;
+}
+
+bool WaitForVulkanHostAllocation(fcs::host::CaptureSession& session,
+                                 fcs::host::PreviewRenderer& renderer,
+                                 FcsTestGameIpc* game) {
+    const fcs::host::StatusSink status{nullptr, &ReportViewerStatus};
+    const ULONGLONG deadline = GetTickCount64() + 12000;
+    while (GetTickCount64() < deadline) {
+        if (!PumpViewerMessages()) return false;
+        renderer.ServiceHostResourceRequest(session, status);
+        renderer.ConsumeFrames(session, status);
+        const FcsIpcV1* capture = session.Data();
+        if (capture->state == FCS_STATE_ERROR || game->state == FCS_TEST_GAME_ERROR) break;
+        if (capture->hostGeneration > 0 && !(capture->hostGeneration & 1) &&
+            capture->hostRequestId > 0 && capture->hostControllerPid == GetCurrentProcessId() &&
+            capture->hostResponseSharingMode == FCS_SHARING_HOST_VULKAN_NT &&
+            capture->hostResourceError == S_OK) {
+            wprintf(L"PASS: native host allocated Vulkan NT resources before import fallback\n");
+            return true;
+        }
+        WaitForSingleObject(session.FrameEvent(), 10);
+    }
+    wprintf(L"FAIL: Vulkan import fallback did not reach successful mode8 host allocation "
+        L"(response=%u, request=%lld, HRESULT=0x%08lX)\n",
+        session.Data()->hostResponseSharingMode, session.Data()->hostRequestId,
+        static_cast<unsigned long>(session.Data()->hostResourceError));
+    return false;
+}
+
+int RunReadbackFallback(bool realDxvk,
+                        FcsSharingMode expectedMode = FCS_SHARING_READBACK_MEMORY,
+                        bool rejectVulkanImport = false) {
     PROCESS_INFORMATION child{};
     HANDLE telemetryMapping = nullptr, telemetryReady = nullptr;
     FcsTestGameIpc* game = nullptr;
@@ -435,6 +534,12 @@ int RunReadbackFallback(bool realDxvk) {
         if (!window || !session.Create(child.dwProcessId,
                 reinterpret_cast<HWND>(static_cast<uintptr_t>(game->targetHwnd)))) break;
         renderer.SetOutputWindow(window);
+        if (realDxvk && expectedMode == FCS_SHARING_READBACK_MEMORY) {
+            // Keep this scenario on CPU fallback even when Vulkan sharing is available.
+            // The import-failure scenario must reach the allocator before rejecting the import.
+            InterlockedOr(&session.Data()->command, rejectVulkanImport
+                ? FCS_COMMAND_TEST_REJECT_VULKAN_IMPORT : FCS_COMMAND_TEST_REJECT_VULKAN);
+        }
         wchar_t hookPath[MAX_PATH]{};
         if (!BuildSiblingPath(hookPath, MAX_PATH, L"FfxivCleanStreamHook64.dll") ||
             !InjectHook(child.dwProcessId, hookPath)) break;
@@ -447,12 +552,13 @@ int RunReadbackFallback(bool realDxvk) {
             snapshot.Reset();
             session.RequestResourceRecreate();
         }
+        if (rejectVulkanImport && !WaitForVulkanHostAllocation(session, renderer, game)) break;
         if (!WaitForReadback(session, renderer, snapshot, game,
-                96, 64, 0, L"Automatic readback after sharing exhaustion")) break;
+                96, 64, 0, L"Automatic readback after sharing exhaustion", expectedMode)) break;
         LONG64 before = session.Data()->frameId;
         InterlockedExchange(&game->resizeRequested, 1);
         if (!WaitForReadback(session, renderer, snapshot, game,
-                128, 80, before, L"Readback small resize")) break;
+                128, 80, before, L"Readback small resize", expectedMode)) break;
         const LONG64 retiredRing = session.Data()->resourceRequestId;
         const UINT retiredSlot = static_cast<UINT>(session.Data()->latestSlot);
         const LONG64 retiredSequence = retiredSlot < FCS_SLOT_COUNT
@@ -460,7 +566,7 @@ int RunReadbackFallback(bool realDxvk) {
         before = session.Data()->frameId;
         InterlockedExchange(&game->resizeRequested, 3);
         if (!WaitForReadback(session, renderer, snapshot, game,
-                2560, 1361, before, L"Readback native odd-height resize")) break;
+                2560, 1361, before, L"Readback native odd-height resize", expectedMode)) break;
         if (session.Data()->resourceRequestId == retiredRing || retiredSlot >= FCS_SLOT_COUNT ||
             session.PublishPlainAck(retiredSlot, retiredSequence, retiredRing)) {
             wprintf(L"FAIL: retired readback acknowledgement was accepted after resize\n");
@@ -471,16 +577,21 @@ int RunReadbackFallback(bool realDxvk) {
         const LONG64 dropsBeforeStall = session.Data()->busyDropped;
         renderer.Reset();
         snapshot.Reset();
-        Sleep(250); // Deliberately stop consuming until all three slots are full.
-        if (game->gameFrames <= gameBeforeStall || session.Data()->busyDropped <= dropsBeforeStall ||
-            session.Data()->generation != generation) {
-            wprintf(L"FAIL: full readback ring stalled game progress or changed resources\n");
-            break;
+        if (expectedMode == FCS_SHARING_HOST_VULKAN_NT) {
+            // Observe full publication before measuring progress; driver completion has no fixed deadline.
+            if (!WaitForVulkanBackpressure(session, game)) break;
+        } else {
+            Sleep(250); // Deliberately stop consuming until all three slots are full.
+            if (game->gameFrames <= gameBeforeStall || session.Data()->busyDropped <= dropsBeforeStall ||
+                session.Data()->generation != generation) {
+                wprintf(L"FAIL: full readback ring stalled game progress or changed resources\n");
+                break;
+            }
         }
         before = session.Data()->frameId;
         if (!WaitForReadback(session, renderer, snapshot, game,
-                2560, 1361, before, L"Rebound readback viewer after backpressure")) break;
-        if (!MeasureReadbackPerformance(session, renderer, snapshot, game, realDxvk)) break;
+                2560, 1361, before, L"Rebound readback viewer after backpressure", expectedMode)) break;
+        if (!MeasureReadbackPerformance(session, renderer, snapshot, game, realDxvk, expectedMode)) break;
         if (!PauseReadback(session, renderer, snapshot)) break;
         InterlockedAnd(&session.Data()->command, ~kReadbackViewerFaults);
         before = session.Data()->frameId;
@@ -488,7 +599,7 @@ int RunReadbackFallback(bool realDxvk) {
         session.Resume();
         if (realDxvk) {
             if (!WaitForReadback(session, renderer, snapshot, game,
-                    2560, 1361, before, L"DXVK explicit Resume recovers readback")) break;
+                    2560, 1361, before, L"DXVK explicit Resume recovers readback", expectedMode)) break;
         } else if (!WaitForViewerFrame(session, renderer, snapshot, game,
                 2560, 1361, before, true, L"Explicit Resume returns to native NT sharing")) break;
         passed = true;
@@ -553,6 +664,12 @@ int main(int argc, char** argv) {
     if (argc == 2 && strcmp(argv[1], "--dxvk-readback") == 0) {
         return RunReadbackFallback(true);
     }
+    if (argc == 2 && strcmp(argv[1], "--dxvk-gpu") == 0) {
+        return RunReadbackFallback(true, FCS_SHARING_HOST_VULKAN_NT);
+    }
+    if (argc == 2 && strcmp(argv[1], "--dxvk-gpu-unavailable") == 0) {
+        return RunReadbackFallback(true, FCS_SHARING_READBACK_MEMORY, true);
+    }
     if (argc == 2 && strcmp(argv[1], "--viewer-nt-fallback") == 0) {
         return RunViewerNtFallback(false);
     }
@@ -566,7 +683,7 @@ int main(int argc, char** argv) {
         testPath = TestPath::HostLegacy;
     } else if (argc != 1) {
         printf("Usage: CaptureE2ETest.exe "
-               "[--host-nt-handle|--host-legacy|--viewer-nt-fallback|--viewer-producer-fallback|--readback-fallback|--dxvk-readback]\n");
+               "[--host-nt-handle|--host-legacy|--viewer-nt-fallback|--viewer-producer-fallback|--readback-fallback|--dxvk-readback|--dxvk-gpu|--dxvk-gpu-unavailable]\n");
         return 2;
     }
     const FcsSharingMode expectedHostMode = testPath == TestPath::HostLegacy

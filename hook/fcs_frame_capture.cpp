@@ -43,7 +43,8 @@ private:
 };
 
 bool PollPlainProducerQueries(const LARGE_INTEGER& now) {
-    if (g_captureState.sharingMode != FCS_SHARING_LEGACY_PLAIN_HANDLE) return true;
+    const bool vulkan = g_captureState.sharingMode == FCS_SHARING_HOST_VULKAN_NT;
+    if (!vulkan && g_captureState.sharingMode != FCS_SHARING_LEGACY_PLAIN_HANDLE) return true;
 
     const LONG64 currentRingId = g_ipcState.ipc->resourceRequestId;
 
@@ -58,12 +59,25 @@ bool PollPlainProducerQueries(const LARGE_INTEGER& now) {
     bool completed[FCS_SLOT_COUNT]{};
     for (UINT slot = 0; slot < FCS_SLOT_COUNT; ++slot) {
         if (g_captureState.plainSlotStates[slot] != PLAIN_SLOT_COPY_PENDING) continue;
-        const HRESULT hr = g_captureState.context->GetData(
-            g_captureState.plainProducerQueries[slot], nullptr, 0,
-            D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        HRESULT hr = S_FALSE;
+        if (vulkan) {
+            bool ready = false;
+            VulkanCaptureFailure failure{};
+            hr = PollVulkanCapture(slot, ready, failure);
+            if (FAILED(hr)) {
+                FallbackFromVulkan(failure);
+                return false;
+            }
+            if (!ready) hr = S_FALSE;
+        } else {
+            hr = g_captureState.context->GetData(
+                g_captureState.plainProducerQueries[slot], nullptr, 0,
+                D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        }
         if (hr == S_OK) {
             if (g_captureState.plainSlotRingIds[slot] != currentRingId ||
-                g_ipcState.ipc->sharingMode != FCS_SHARING_LEGACY_PLAIN_HANDLE) {
+                g_ipcState.ipc->sharingMode != (vulkan ? FCS_SHARING_HOST_VULKAN_NT
+                                                      : FCS_SHARING_LEGACY_PLAIN_HANDLE)) {
                 InvalidatePublishedResources();
                 ReleaseCaptureResources();
                 g_captureState.resourceRetryAfterQpc = now.QuadPart +
@@ -120,6 +134,7 @@ bool PollPlainProducerQueries(const LARGE_INTEGER& now) {
 
 PendingFrame TryCopyCleanFrame(IDXGISwapChain* swap) {
     PendingFrame result{};
+    PollRetiredVulkanTransports();
     if (!g_ipcState.ipc || g_ipcState.ipc->stopRequested) return result;
     if (g_captureState.hostFallbackTerminal &&
         !(g_ipcState.ipc->command & FCS_COMMAND_RECREATE_RESOURCES)) return result;
@@ -159,7 +174,9 @@ PendingFrame TryCopyCleanFrame(IDXGISwapChain* swap) {
         g_captureState.sharingMode == FCS_SHARING_LEGACY_PLAIN_HANDLE;
     const bool readback =
         g_captureState.sharingMode == FCS_SHARING_READBACK_MEMORY;
-    const bool asynchronousCopy = plainLegacy || readback;
+    const bool vulkan =
+        g_captureState.sharingMode == FCS_SHARING_HOST_VULKAN_NT;
+    const bool asynchronousCopy = plainLegacy || readback || vulkan;
     for (UINT attempt = 0; attempt < FCS_SLOT_COUNT; ++attempt) {
         const LONG slot = (g_captureState.nextSlot + static_cast<LONG>(attempt)) %
                           static_cast<LONG>(FCS_SLOT_COUNT);
@@ -198,7 +215,20 @@ PendingFrame TryCopyCleanFrame(IDXGISwapChain* swap) {
         InterlockedExchange64(&g_ipcState.ipc->slotSequence[chosen], 0);
         InterlockedCompareExchange(&g_ipcState.ipc->latestSlot, -1, chosen);
     }
-    if (readback && desc.SampleDesc.Count > 1) {
+    if (vulkan) {
+        VulkanCaptureFailure failure{};
+        hr = SubmitVulkanCapture(chosen, backBuffer, failure);
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+            InterlockedIncrement64(&g_ipcState.ipc->busyDropped);
+            backBuffer->Release();
+            return result;
+        }
+        if (FAILED(hr)) {
+            backBuffer->Release();
+            FallbackFromVulkan(failure);
+            return result;
+        }
+    } else if (readback && desc.SampleDesc.Count > 1) {
         g_captureState.context->ResolveSubresource(g_captureState.readbackResolve,
             0, backBuffer, 0, g_captureState.transportFormat);
         g_captureState.context->CopyResource(g_captureState.sharedTextures[chosen],
@@ -214,7 +244,8 @@ PendingFrame TryCopyCleanFrame(IDXGISwapChain* swap) {
         g_captureState.plainSlotSequences[chosen] = sequence;
         g_captureState.plainSlotRingIds[chosen] = g_ipcState.ipc->resourceRequestId;
         g_captureState.plainSlotQpc[chosen] = now.QuadPart;
-        g_captureState.context->End(g_captureState.plainProducerQueries[chosen]);
+        if (!vulkan)
+            g_captureState.context->End(g_captureState.plainProducerQueries[chosen]);
         g_captureState.plainSlotStates[chosen] = PLAIN_SLOT_COPY_PENDING;
         InterlockedIncrement64(&g_ipcState.ipc->copiesSubmitted);
         hr = S_OK;

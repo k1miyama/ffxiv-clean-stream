@@ -41,6 +41,7 @@ $FcsHookSources = @(
     "hook\fcs_capture_resources.cpp",
     "hook\fcs_frame_capture.cpp",
     "hook\fcs_readback_transport.cpp",
+    "hook\fcs_vulkan_transport.cpp",
     "hook\fcs_swapchain_hooks.cpp",
     "hook\fcs_worker.cpp"
 )

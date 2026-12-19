@@ -178,6 +178,17 @@ DWORD WINAPI HookWorker(void*) {
             g_ipcState.ipc->controllerPid == watchedControllerPid) {
             InterlockedExchange(&g_ipcState.ipc->stopRequested, 1);
         }
+        if (TryEnterCaptureGate()) {
+            PollRetiredVulkanTransports();
+            // Stop or hook loss can happen after the game's last Present.
+            // Retire private GPU resources here as well as in the proxy path.
+            if ((g_ipcState.ipc->stopRequested || g_swapChainState.hookOrderLost) &&
+                g_captureState.device) {
+                InvalidatePublishedResources();
+                ReleaseCaptureResources();
+            }
+            LeaveCaptureGate();
+        }
         if (g_swapChainState.hookOrderLost) {
             InterlockedExchange(&g_ipcState.ipc->state, FCS_STATE_HOOK_ORDER_LOST);
         } else if (g_ipcState.ipc->stopRequested) {

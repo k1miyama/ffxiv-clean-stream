@@ -37,7 +37,7 @@ bool CaptureSession::Create(DWORD pid, HWND target) {
     ipc_->targetHwnd = reinterpret_cast<uint64_t>(target);
     InterlockedAnd(&ipc_->command,
         ~(FCS_COMMAND_REJECT_PRODUCER_NT | FCS_COMMAND_REJECT_PRODUCER_LEGACY |
-          FCS_COMMAND_REJECT_PRODUCER_PLAIN));
+          FCS_COMMAND_REJECT_PRODUCER_PLAIN | FCS_COMMAND_REJECT_VULKAN));
     InterlockedExchange(&ipc_->captureFps, 0);
     InterlockedExchange(&ipc_->stopRequested, 0);
     InterlockedOr(&ipc_->command, FCS_COMMAND_RECREATE_RESOURCES);
@@ -60,7 +60,7 @@ void CaptureSession::Resume() {
     ipc_->controllerPid = GetCurrentProcessId();
     InterlockedAnd(&ipc_->command,
         ~(FCS_COMMAND_REJECT_PRODUCER_NT | FCS_COMMAND_REJECT_PRODUCER_LEGACY |
-          FCS_COMMAND_REJECT_PRODUCER_PLAIN));
+          FCS_COMMAND_REJECT_PRODUCER_PLAIN | FCS_COMMAND_REJECT_VULKAN));
     InterlockedExchange(&ipc_->captureFps, 0);
     InterlockedExchange(&ipc_->stopRequested, 0);
     InterlockedOr(&ipc_->command, FCS_COMMAND_RECREATE_RESOURCES);
@@ -139,6 +139,7 @@ bool CaptureSession::ReadStableMetadata(StableMetadata& out) const {
             for (UINT i = 0; i < FCS_SLOT_COUNT; ++i) {
                 if ((out.sharingMode == FCS_SHARING_NT_NAME ||
                      out.sharingMode == FCS_SHARING_HOST_NT_NAME ||
+                     out.sharingMode == FCS_SHARING_HOST_VULKAN_NT ||
                      out.sharingMode == FCS_SHARING_READBACK_MEMORY) &&
                     !out.names[i][0]) {
                     return false;
@@ -153,6 +154,7 @@ bool CaptureSession::ReadStableMetadata(StableMetadata& out) const {
             if (out.sharingMode != FCS_SHARING_NT_NAME &&
                 out.sharingMode != FCS_SHARING_LEGACY_HANDLE &&
                 out.sharingMode != FCS_SHARING_HOST_NT_NAME &&
+                out.sharingMode != FCS_SHARING_HOST_VULKAN_NT &&
                 out.sharingMode != FCS_SHARING_HOST_LEGACY_HANDLE &&
                 out.sharingMode != FCS_SHARING_LEGACY_PLAIN_HANDLE &&
                 out.sharingMode != FCS_SHARING_READBACK_MEMORY &&
@@ -161,6 +163,7 @@ bool CaptureSession::ReadStableMetadata(StableMetadata& out) const {
             }
             if ((out.sharingMode == FCS_SHARING_HOST_REQUEST ||
                  out.sharingMode == FCS_SHARING_HOST_NT_NAME ||
+                 out.sharingMode == FCS_SHARING_HOST_VULKAN_NT ||
                  out.sharingMode == FCS_SHARING_HOST_LEGACY_HANDLE ||
                  out.sharingMode == FCS_SHARING_LEGACY_PLAIN_HANDLE ||
                  out.sharingMode == FCS_SHARING_READBACK_MEMORY) &&
@@ -169,6 +172,7 @@ bool CaptureSession::ReadStableMetadata(StableMetadata& out) const {
             }
             if (out.sharingMode == FCS_SHARING_HOST_REQUEST &&
                 out.requestedHostMode != FCS_SHARING_HOST_NT_NAME &&
+                out.requestedHostMode != FCS_SHARING_HOST_VULKAN_NT &&
                 out.requestedHostMode != FCS_SHARING_HOST_LEGACY_HANDLE) {
                 return false;
             }
@@ -221,6 +225,7 @@ bool CaptureSession::PublishPlainAck(UINT slot, LONG64 sequence,
         ipc_->controllerPid != GetCurrentProcessId() ||
         ipc_->resourceRequestId != ringId ||
         (ipc_->sharingMode != FCS_SHARING_LEGACY_PLAIN_HANDLE &&
+         ipc_->sharingMode != FCS_SHARING_HOST_VULKAN_NT &&
          ipc_->sharingMode != FCS_SHARING_READBACK_MEMORY) ||
         ipc_->slotSequence[slot] != sequence) {
         return false;
@@ -250,6 +255,8 @@ void CaptureSession::RejectSharedResources(const StableMetadata& failed) {
         command |= FCS_COMMAND_REJECT_PRODUCER_LEGACY;
     } else if (failed.sharingMode == FCS_SHARING_LEGACY_PLAIN_HANDLE) {
         command |= FCS_COMMAND_REJECT_PRODUCER_PLAIN;
+    } else if (failed.sharingMode == FCS_SHARING_HOST_VULKAN_NT) {
+        command |= FCS_COMMAND_REJECT_VULKAN;
     }
     // Policy and recreation are published together. A concurrent resize may
     // retain this conservative preference, but resource metadata stays solely

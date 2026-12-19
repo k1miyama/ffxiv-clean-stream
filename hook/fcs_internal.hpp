@@ -13,6 +13,7 @@
 #include "../common/fcs_formats.hpp"
 #include "../common/fcs_ipc.hpp"
 #include "../common/fcs_readback.hpp"
+#include "fcs_vulkan_transport.hpp"
 
 namespace fcs::hook {
 
@@ -167,7 +168,8 @@ bool EnsureCaptureResources(IDXGISwapChain* swap,
                             const D3D11_TEXTURE2D_DESC& desc);
 
 bool ActivatePlainLegacyFallback();
-bool ActivateReadbackFallback();
+bool ActivateReadbackFallback(bool skipVulkan = false);
+bool FallbackFromVulkan(const VulkanCaptureFailure& failure);
 bool PollReadbackFrames(const LARGE_INTEGER& now);
 bool HasExactFrameAck(UINT slot, LONG64 sequence, LONG64 ringId);
 void PublishHostResourceRequest(FcsSharingMode requestedMode);

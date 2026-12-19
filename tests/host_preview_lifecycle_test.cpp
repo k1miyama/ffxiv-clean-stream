@@ -10,6 +10,7 @@
 #include <winver.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <wchar.h>
 
 #include "../host/fcs_controller.hpp"
@@ -34,6 +35,8 @@ HWND g_reportChooserOwner = nullptr;
 fcs::host::UiLanguage g_reportChooserLanguage = fcs::host::UiLanguage::English;
 wchar_t g_reportDirectory[MAX_PATH]{};
 wchar_t g_reportPath[MAX_PATH]{};
+FcsIpcV1* g_reportAdvanceIpc = nullptr;
+LARGE_INTEGER g_reportChooserExitQpc{};
 constexpr DWORD kSpotifyPid = 424242;
 constexpr DWORD kBrowserPid = 434343;
 LONG g_audioStarts = 0;
@@ -162,8 +165,18 @@ HRESULT ChooseTestErrorReportPath(HWND owner, fcs::host::UiLanguage language,
     ++g_reportChooserCalls;
     g_reportChooserOwner = owner;
     g_reportChooserLanguage = language;
-    if (g_reportChooserResult != S_OK) return g_reportChooserResult;
-    return wcsncpy_s(path, pathChars, g_reportPath, _TRUNCATE) == 0 ? S_OK : E_INVALIDARG;
+    if (g_reportAdvanceIpc) {
+        // A producer may keep publishing while the Save dialog runs its
+        // nested message loop. The selected report must retain its snapshot.
+        InterlockedAdd64(&g_reportAdvanceIpc->copiesSubmitted, 1000);
+        InterlockedAdd64(&g_reportAdvanceIpc->presentCount, 1000);
+        g_reportAdvanceIpc = nullptr;
+    }
+    const HRESULT result = g_reportChooserResult == S_OK
+        ? (wcsncpy_s(path, pathChars, g_reportPath, _TRUNCATE) == 0 ? S_OK : E_INVALIDARG)
+        : g_reportChooserResult;
+    QueryPerformanceCounter(&g_reportChooserExitQpc);
+    return result;
 }
 
 bool ReadUtf8Report(const wchar_t* path, wchar_t (&output)[32768]) {
@@ -524,7 +537,7 @@ bool SwitchLanguage(HWND control, fcs::host::HostController& controller,
         !ExpectText(GetDlgItem(control, 1020), UiText(language, L"Mute local preview")) ||
         !ExpectText(GetDlgItem(control, 1021), UiText(language, L"Set up stream audio")) ||
         !ExpectText(GetDlgItem(control, 1022), language == UiLanguage::English
-            ? L"Save error" : L"保存错误") ||
+            ? L"Save report" : L"保存报告") ||
         !ExpectText(control, UiText(language, kControlTitle)) ||
         controller.PreviewWindow() != preview ||
         GetDlgItem(control, 1003) || GetDlgItem(control, 1006) ||
@@ -817,7 +830,7 @@ bool VerifySaveErrorLifecycle(HWND control, fcs::host::UiLanguage language,
     using fcs::host::UiLanguage;
     const HWND save = GetDlgItem(control, 1022);
     const HWND status = GetDlgItem(control, 1004);
-    const wchar_t* base = language == UiLanguage::English ? L"Save error" : L"保存错误";
+    const wchar_t* base = language == UiLanguage::English ? L"Save report" : L"保存报告";
     const wchar_t* success = language == UiLanguage::English ? L"Saved!" : L"已保存！";
     const wchar_t* failure = language == UiLanguage::English ? L"Save failed" : L"保存失败";
     const LONG copies = g_clipboardWrites;
@@ -877,6 +890,110 @@ bool VerifySaveErrorLifecycle(HWND control, fcs::host::UiLanguage language,
     }
     wprintf(L"Saved UTF-8 BOM report: %ls (%zu characters)\n", savedPath, wcslen(after));
     return true;
+}
+
+bool ReadReportNumber(const wchar_t* report, const wchar_t* label, LONG64& value) {
+    const wchar_t* field = wcsstr(report, label);
+    if (!field) return false;
+    field += wcslen(label);
+    wchar_t* end = nullptr;
+    value = _wcstoi64(field, &end, 10);
+    return end && end != field;
+}
+
+bool VerifyActiveCaptureReports(HWND control, fcs::host::HostController& controller,
+                                 FcsIpcV1* ipc) {
+    if (!ipc) return false;
+    const HWND save = GetDlgItem(control, 1022);
+    const HWND copy = GetDlgItem(control, 1007);
+    if (!save || !IsWindowEnabled(save) || !ExpectText(save, L"Save report") ||
+        IsWindowEnabled(copy)) {
+        wprintf(L"FAIL: a live informational capture cannot export a report\n");
+        return false;
+    }
+    const LONG64 savedPresents = ipc->presentCount;
+    const LONG64 savedCopies = ipc->copiesSubmitted;
+    const LONG64 savedDrops = ipc->busyDropped;
+    const LONG64 savedFrame = ipc->frameId;
+    const LONG choices = g_reportChooserCalls;
+    const LONG clipboardWrites = g_clipboardWrites;
+    wchar_t reports[2][32768]{};
+    LONG64 snapshots[2]{}, frequencies[2]{}, chooserExits[2]{}, dispatchReturns[2]{};
+    bool passed = true;
+    for (UINT index = 0; index < 2; ++index) {
+        const LONG64 presents = index ? 1631 : 101;
+        const LONG64 copies = index ? 1619 : 99;
+        const LONG64 drops = index ? 12 : 2;
+        InterlockedExchange64(&ipc->presentCount, presents);
+        InterlockedExchange64(&ipc->copiesSubmitted, copies);
+        InterlockedExchange64(&ipc->busyDropped, drops);
+        InterlockedExchange64(&ipc->frameId, copies - 1);
+        swprintf_s(g_reportPath, L"%s\\active-%u.txt", g_reportDirectory, index);
+        g_reportChooserResult = S_OK;
+        g_reportAdvanceIpc = ipc;
+        const bool dispatched = DispatchControlNotification(control, save, BN_CLICKED);
+        LARGE_INTEGER returned{};
+        QueryPerformanceCounter(&returned);
+        dispatchReturns[index] = returned.QuadPart;
+        chooserExits[index] = g_reportChooserExitQpc.QuadPart;
+        LONG64 reportedPresents = 0, reportedCopies = 0, reportedDrops = 0, reportedFrame = 0;
+        if (!dispatched ||
+            !ReadUtf8Report(g_reportPath, reports[index]) ||
+            !ReadReportNumber(reports[index], L"Snapshot QPC: ", snapshots[index]) ||
+            !ReadReportNumber(reports[index], L"QPC frequency: ", frequencies[index]) ||
+            !ReadReportNumber(reports[index], L"Producer Presents: ", reportedPresents) ||
+            !ReadReportNumber(reports[index], L"Capture submissions: ", reportedCopies) ||
+            !ReadReportNumber(reports[index], L"Producer busy drops: ", reportedDrops) ||
+            !ReadReportNumber(reports[index], L"Published frame ID: ", reportedFrame) ||
+            reportedPresents != presents || reportedCopies != copies ||
+            reportedDrops != drops || reportedFrame != copies - 1 ||
+            snapshots[index] <= 0 || frequencies[index] <= 0 ||
+            !wcsstr(reports[index], L"Report snapshot UTC:") ||
+            !wcsstr(reports[index], L"Preview statistics epoch QPC:") ||
+            !wcsstr(reports[index], L"Accepted preview Presents (S_OK):") ||
+            !wcsstr(reports[index], L"Busy preview Present retries:") ||
+            !wcsstr(reports[index], L"Capture metadata: unavailable") ||
+            !wcsstr(reports[index], L"Graphics runtime details:") ||
+            wcsstr(reports[index], L"Synthetic GPU error") ||
+            g_reportChooserCalls != choices + static_cast<LONG>(index) + 1 ||
+            g_clipboardWrites != clipboardWrites || IsWindowEnabled(copy)) {
+            wprintf(L"FAIL: active report lost its pre-dialog counters, timing, or video context\n");
+            wprintf(L"Active report sample %u: presents=%lld/%lld copies=%lld/%lld drops=%lld/%lld frame=%lld/%lld QPC=%lld frequency=%lld chooser=%ld/%ld clipboard=%ld/%ld\n%ls\n",
+                index, reportedPresents, presents, reportedCopies, copies, reportedDrops, drops,
+                reportedFrame, copies - 1, snapshots[index], frequencies[index], g_reportChooserCalls,
+                choices + static_cast<LONG>(index) + 1, g_clipboardWrites, clipboardWrites, reports[index]);
+            passed = false;
+            break;
+        }
+        if (!index) Sleep(2100);
+    }
+    g_reportAdvanceIpc = nullptr;
+    InterlockedExchange64(&ipc->presentCount, savedPresents);
+    InterlockedExchange64(&ipc->copiesSubmitted, savedCopies);
+    InterlockedExchange64(&ipc->busyDropped, savedDrops);
+    InterlockedExchange64(&ipc->frameId, savedFrame);
+    if (passed && (frequencies[0] != frequencies[1] ||
+        snapshots[1] - snapshots[0] < frequencies[0] * 2)) {
+        wprintf(L"FAIL: spaced reports did not preserve comparable monotonic timestamps\n");
+        passed = false;
+    }
+    LONG64 completionQpc = 0, completionTarget = 0, completionPresents = 0, completionCopies = 0;
+    if (passed &&
+        (!ReadReportNumber(reports[1], L"Previous report completion QPC: ", completionQpc) ||
+         !ReadReportNumber(reports[1], L"Previous completion target PID: ", completionTarget) ||
+         !ReadReportNumber(reports[1], L"Previous completion Producer Presents: ", completionPresents) ||
+         !ReadReportNumber(reports[1], L"Previous completion capture submissions: ", completionCopies) ||
+         completionQpc < chooserExits[0] || completionQpc > dispatchReturns[0] ||
+         completionQpc >= snapshots[1] || completionTarget != GetCurrentProcessId() ||
+         completionPresents != 1101 || completionCopies != 1099 ||
+         !wcsstr(reports[1], L"Previous completion preview epoch QPC:") ||
+         !wcsstr(reports[1], L"Comparison interval: previous report completion to current snapshot"))) {
+        wprintf(L"FAIL: paired report interval included the earlier Save dialog or lost post-dialog producer progress (completion=%lld chooser=%lld return=%lld current=%lld presents=%lld copies=%lld)\n",
+            completionQpc, chooserExits[0], dispatchReturns[0], snapshots[1], completionPresents, completionCopies);
+        passed = false;
+    }
+    controller.SetLanguage(fcs::host::UiLanguage::English);
+    return passed;
 }
 
 bool VerifyPreviewSetupDiagnostic(HWND control, fcs::host::HostController& controller) {
@@ -987,7 +1104,7 @@ bool VerifyPreviewSetupDiagnostic(HWND control, fcs::host::HostController& contr
         DispatchControlNotification(control, copy, BN_CLICKED);
         DispatchControlNotification(control, GetDlgItem(control, 1022), BN_CLICKED);
         if (IsWindowEnabled(copy) || g_clipboardWrites != writes ||
-            IsWindowEnabled(GetDlgItem(control, 1022)) || g_reportChooserCalls != choices) {
+            !IsWindowEnabled(GetDlgItem(control, 1022)) || g_reportChooserCalls != choices + 1) {
             wprintf(L"FAIL: a new preview retry exposed stale failure details\n");
             break;
         }
@@ -1169,7 +1286,7 @@ int main() {
         !ExpectHidden(preview, L"initial preview") ||
         !ExpectHidden(g_dummyTarget, L"dummy target") || !startButton ||
         !endButton || !copyErrorButton || !saveErrorButton ||
-        !ExpectText(saveErrorButton, L"Save error") || !windowSizeCombo || !statusLabel ||
+        !ExpectText(saveErrorButton, L"Save report") || !windowSizeCombo || !statusLabel ||
         !ExpectWindowSizeOptions(control, UiLanguage::English, 0) ||
         GetDlgItem(control, 1003) || GetDlgItem(control, 1006) ||
         !(GetWindowLongPtrW(statusLabel, GWL_STYLE) & ES_READONLY) ||
@@ -1461,6 +1578,7 @@ int main() {
         wprintf(L"FAIL: local preview mute altered or restarted stream audio\n");
         passed = false;
     }
+    if (!VerifyActiveCaptureReports(control, controller, captureIpc)) passed = false;
     if (!SwitchLanguage(control, controller, UiLanguage::SimplifiedChinese) ||
         !ExpectText(GetDlgItem(control, 1019),
             L"正在共享 2 个应用的声音。音量：0%。本地预览已静音，观众仍能听到声音。") ||
@@ -1477,6 +1595,18 @@ int main() {
         !ExpectText(statusLabel, L"GPU frame copies are paused. Click Start / Resume to resume.") ||
         !ExpectCaptureControl(captureIpc, 1, false, L"language switch while paused")) {
         wprintf(L"FAIL: streaming statistics or paused language switch\n");
+        passed = false;
+    }
+    wchar_t pausedReport[32768]{};
+    swprintf_s(g_reportPath, L"%s\\paused.txt", g_reportDirectory);
+    g_reportChooserResult = S_OK;
+    if (!IsWindowEnabled(saveErrorButton) ||
+        !DispatchControlNotification(control, saveErrorButton, BN_CLICKED) ||
+        !ReadUtf8Report(g_reportPath, pausedReport) ||
+        !wcsstr(pausedReport, L"Capture state: 3; stopped: 1") ||
+        !wcsstr(pausedReport, L"GPU frame copies are paused.") ||
+        IsWindowEnabled(copyErrorButton)) {
+        wprintf(L"FAIL: paused live session could not export its current video state\n");
         passed = false;
     }
     controller.StartCapture();
@@ -1599,7 +1729,10 @@ int main() {
     }
     const LONG clearedChoices = g_reportChooserCalls;
     DispatchControlNotification(control, saveErrorButton, BN_CLICKED);
-    if (IsWindowEnabled(saveErrorButton) || g_reportChooserCalls != clearedChoices) {
+    wchar_t resumedReport[32768]{};
+    if (!IsWindowEnabled(saveErrorButton) || g_reportChooserCalls != clearedChoices + 1 ||
+        !ReadUtf8Report(g_reportPath, resumedReport) ||
+        wcsstr(resumedReport, rawError) || !wcsstr(resumedReport, L"Resuming clean capture...")) {
         wprintf(L"FAIL: cleared Save error reused an earlier video diagnostic\n");
         passed = false;
     }
@@ -1632,7 +1765,10 @@ int main() {
     }
     const LONG audioChoices = g_reportChooserCalls;
     DispatchControlNotification(control, saveErrorButton, BN_CLICKED);
-    if (IsWindowEnabled(saveErrorButton) || g_reportChooserCalls != audioChoices ||
+    wchar_t videoReportWithAudioError[32768]{};
+    if (!IsWindowEnabled(saveErrorButton) || g_reportChooserCalls != audioChoices + 1 ||
+        !ReadUtf8Report(g_reportPath, videoReportWithAudioError) ||
+        wcsstr(videoReportWithAudioError, audioError) ||
         g_clipboardWrites != 4 || wcscmp(g_clipboardText, audioError) != 0) {
         wprintf(L"FAIL: audio-only error enabled video report export or changed Copy error\n");
         passed = false;
@@ -1675,7 +1811,7 @@ int main() {
     if (!DispatchControlNotification(control, endButton, BN_CLICKED) ||
         controller.HasPreviewWindow() || controller.PreviewWindow() ||
         (buttonEndedPreview && IsWindow(buttonEndedPreview)) ||
-        g_audioRunning ||
+        g_audioRunning || IsWindowEnabled(saveErrorButton) ||
         !ExpectCaptureControl(captureIpc, 1, false, L"End button")) {
         wprintf(L"FAIL: End button left the hidden preview or capture active\n");
         passed = false;

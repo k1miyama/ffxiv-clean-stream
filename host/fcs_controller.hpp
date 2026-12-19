@@ -21,7 +21,7 @@ class HostController final {
 public:
     explicit HostController(HINSTANCE instance);
     HostController(HINSTANCE instance, ClipboardWriter clipboardWriter,
-                   ErrorReportPathChooser reportPathChooser = nullptr);
+                   CaptureReportPathChooser reportPathChooser = nullptr);
     ~HostController();
 
     HostController(const HostController&) = delete;
@@ -44,7 +44,7 @@ public:
     void PauseCapture();
     void EndCapture();
     void CopyErrorToClipboard();
-    void SaveErrorToFile();
+    void SaveReportToFile();
     void SetLanguage(UiLanguage language);
     UiLanguage Language() const { return language_; }
     void Tick();
@@ -63,6 +63,15 @@ public:
     bool HasPreviewDevice() const { return preview_.HasDevice(); }
 
 private:
+    struct CaptureReportSample {
+        LONG64 qpc = 0;
+        DWORD targetPid = 0;
+        LONG state = FCS_STATE_IDLE, stopped = 1;
+        LONG64 presents = 0, submissions = 0, busyDrops = 0;
+        PreviewPresentStats preview{};
+        bool coherent = false;
+    };
+
     static void WriteStatus(void* context, const wchar_t* text,
                             StatusSeverity severity);
     StatusSink StatusReporter();
@@ -71,7 +80,9 @@ private:
                    const wchar_t* chinese = nullptr);
     void SetPreviewError(const wchar_t* english, const wchar_t* chinese = nullptr);
     void RefreshStatusText();
-    void BuildErrorReport(wchar_t* report, size_t reportChars);
+    bool CanSaveCaptureReport() const;
+    CaptureReportSample SampleCaptureReport() const;
+    void BuildCaptureReport(wchar_t* report, size_t reportChars);
     void CloseSession();
     void ClosePreviewWindow();
     bool EnsurePreviewWindow();
@@ -84,7 +95,7 @@ private:
 
     HINSTANCE instance_ = nullptr;
     ClipboardWriter clipboardWriter_ = nullptr;
-    ErrorReportPathChooser reportPathChooser_ = nullptr;
+    CaptureReportPathChooser reportPathChooser_ = nullptr;
     CaptureSession session_;
     PreviewRenderer preview_;
     AudioMixer audio_;
@@ -115,6 +126,7 @@ private:
     bool applyingWindowSize_ = false;
     HWND previewDestructionInProgress_ = nullptr;
     bool shuttingDown_ = false;
+    CaptureReportSample previousReportCompleted_{};
 };
 
 } // namespace fcs::host

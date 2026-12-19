@@ -188,6 +188,8 @@ void PublishHostResourceRequest(FcsSharingMode requestedMode) {
     SetMessage(requestedMode == FCS_SHARING_HOST_NT_NAME
         ? L"The game GPU device cannot create shared textures; preparing them in the preview instead..."
         : L"The named GPU-sharing path was rejected; preparing the compatibility ring instead...");
+    if (requestedMode == FCS_SHARING_HOST_VULKAN_NT)
+        SetMessage(L"Preparing direct GPU capture for the sharing window...");
     InterlockedExchange(&g_ipcState.ipc->state, FCS_STATE_WAITING_HOST_RESOURCES);
 }
 
@@ -209,6 +211,10 @@ void RecordHostPathFailure(FcsSharingMode mode, HRESULT hr,
 
 bool HandleHostPathFailure(FcsSharingMode mode, HRESULT hr,
                            FcsResourceStage stage) {
+    if (mode == FCS_SHARING_HOST_VULKAN_NT) {
+        const VulkanCaptureFailure failure{hr, stage, 0, L"Native Vulkan sharing textures"};
+        return FallbackFromVulkan(failure);
+    }
     ReleaseSharedRing();
     RecordHostPathFailure(mode, hr, stage);
     if (mode == FCS_SHARING_HOST_NT_NAME) {
@@ -232,6 +238,26 @@ bool RetryWithHostLegacy(HRESULT nameHr, FcsResourceStage nameStage,
 }
 
 } // namespace
+
+bool FallbackFromVulkan(const VulkanCaptureFailure& failure) {
+    ReleaseSharedRing();
+    // Capacity pressure is transient; the next normal recreation can retry.
+    // Unsupported native import remains skipped until an explicit Resume.
+    if (failure.error != HRESULT_FROM_WIN32(ERROR_BUSY))
+        InterlockedOr(&g_ipcState.ipc->command, FCS_COMMAND_REJECT_VULKAN);
+    g_captureState.hostNtHandlePathError = failure.error;
+    g_captureState.hostNtHandlePathStage = failure.stage;
+    const bool ready = ActivateReadbackFallback(true);
+    if (ready) {
+        wchar_t text[256]{};
+        swprintf_s(text, L"Using compatibility capture. Direct GPU capture failed at %ls "
+            L"(0x%08lX; Vulkan %ld).", failure.step ? failure.step : L"setup",
+            static_cast<unsigned long>(static_cast<uint32_t>(failure.error)),
+            static_cast<long>(failure.vulkanResult));
+        SetMessage(text);
+    }
+    return ready;
+}
 
 bool TryOpenHostOwnedRing() {
     if (!g_captureState.device || !g_captureState.activeHostRequestId || g_captureState.hostFallbackTerminal) return false;
@@ -258,7 +284,21 @@ bool TryOpenHostOwnedRing() {
 
     HRESULT hr = S_OK;
     FcsResourceStage failedStage = FCS_RESOURCE_STAGE_NONE;
-    if (requestedMode == FCS_SHARING_HOST_NT_NAME) {
+    if (requestedMode == FCS_SHARING_HOST_VULKAN_NT) {
+        VulkanCaptureFailure failure{};
+        if (g_ipcState.ipc->command & FCS_COMMAND_TEST_REJECT_VULKAN_IMPORT) {
+            failure = {E_NOTIMPL, FCS_RESOURCE_STAGE_VULKAN_IMPORT, 0,
+                       L"Vulkan native import capability test"};
+            return FallbackFromVulkan(failure);
+        }
+        hr = OpenVulkanTransport(g_captureState.device, response.controllerPid,
+            response.handles, g_captureState.width, g_captureState.height,
+            g_captureState.transportFormat, g_captureState.adapterLuid, failure);
+        if (FAILED(hr)) return FallbackFromVulkan(failure);
+        g_captureState.hostNtHandlePathError = S_OK;
+        g_captureState.hostNtHandlePathStage = FCS_RESOURCE_STAGE_NONE;
+        g_captureState.nextSlot = 0;
+    } else if (requestedMode == FCS_SHARING_HOST_NT_NAME) {
         ID3D11Device1* device1 = nullptr;
         const HRESULT device1Hr = g_captureState.device->QueryInterface(
             __uuidof(ID3D11Device1), reinterpret_cast<void**>(&device1));
@@ -352,7 +392,8 @@ bool TryOpenHostOwnedRing() {
     g_ipcState.ipc->hostNtHandlePathStage = g_captureState.hostNtHandlePathStage;
     g_ipcState.ipc->hostLegacyPathStage = g_captureState.hostLegacyPathStage;
     for (UINT slot = 0; slot < FCS_SLOT_COUNT; ++slot) {
-        if (requestedMode == FCS_SHARING_HOST_NT_NAME) {
+        if (requestedMode == FCS_SHARING_HOST_NT_NAME ||
+            requestedMode == FCS_SHARING_HOST_VULKAN_NT) {
             lstrcpynW(g_ipcState.ipc->sharedNames[slot], response.names[slot], 96);
             g_ipcState.ipc->sharedHandles[slot] = 0;
         } else {
@@ -367,6 +408,8 @@ bool TryOpenHostOwnedRing() {
     SetMessage(requestedMode == FCS_SHARING_HOST_NT_NAME
         ? L"Clean frames are reaching the preview using controller-owned GPU sharing."
         : L"Clean frames are reaching the preview using controller-owned compatibility sharing.");
+    if (requestedMode == FCS_SHARING_HOST_VULKAN_NT)
+        SetMessage(L"Clean frames are reaching the sharing window through direct GPU capture.");
     InterlockedExchange(&g_ipcState.ipc->state, FCS_STATE_STREAMING);
     return true;
 }

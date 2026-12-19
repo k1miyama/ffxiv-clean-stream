@@ -126,6 +126,18 @@ PreviewRenderer::~PreviewRenderer() {
     Reset();
 }
 
+PreviewPresentStats PreviewRenderer::PresentStats() const {
+    PreviewPresentStats stats = presentStats_;
+    stats.presentFlags = presentFlags_;
+    DXGI_SWAP_CHAIN_DESC description{};
+    if (previewSwap_ && SUCCEEDED(previewSwap_->GetDesc(&description))) {
+        stats.hasSwapDescription = true;
+        stats.swapEffect = description.SwapEffect;
+        stats.swapFlags = description.Flags;
+    }
+    return stats;
+}
+
 void PreviewRenderer::Reset() {
     ResetReadbackRing();
     for (UINT i = 0; i < FCS_SLOT_COUNT; ++i) {
@@ -155,6 +167,9 @@ void PreviewRenderer::Reset() {
     presentPending_ = false;
     presentFlags_ = DXGI_PRESENT_DO_NOT_WAIT;
     openMetadata_ = {};
+    presentStats_ = {};
+    LARGE_INTEGER epoch{};
+    if (QueryPerformanceCounter(&epoch)) presentStats_.epochQpc = epoch.QuadPart;
 }
 
 void PreviewRenderer::RecordFailure(const StableMetadata& metadata,
@@ -218,9 +233,10 @@ bool PreviewRenderer::CreateHostOwnedViewer(
     HRESULT hr = S_OK;
     FcsResourceStage failureStage = FCS_RESOURCE_STAGE_NONE;
     const FcsSharingMode requestedMode = metadata.requestedHostMode;
+    const bool vulkan = requestedMode == FCS_SHARING_HOST_VULKAN_NT;
     const wchar_t* failedStep = L"Validate requested GPU sharing mode";
     if (requestedMode != FCS_SHARING_HOST_NT_NAME &&
-        requestedMode != FCS_SHARING_HOST_LEGACY_HANDLE) {
+        requestedMode != FCS_SHARING_HOST_LEGACY_HANDLE && !vulkan) {
         hr = E_INVALIDARG;
         failureStage = FCS_RESOURCE_STAGE_CREATE_TEXTURE;
     }
@@ -264,7 +280,9 @@ bool PreviewRenderer::CreateHostOwnedViewer(
     textureDesc.Usage = D3D11_USAGE_DEFAULT;
     textureDesc.BindFlags =
         D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-    textureDesc.MiscFlags = requestedMode == FCS_SHARING_HOST_NT_NAME
+    textureDesc.MiscFlags = vulkan
+        ? D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE
+        : requestedMode == FCS_SHARING_HOST_NT_NAME
         ? D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
               D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX
         : D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
@@ -277,15 +295,25 @@ bool PreviewRenderer::CreateHostOwnedViewer(
             failureStage = FCS_RESOURCE_STAGE_CREATE_TEXTURE;
             break;
         }
-        failedStep = L"ID3D11Texture2D::QueryInterface(IDXGIKeyedMutex)";
-        hr = sharedTextures_[slot]->QueryInterface(
-            __uuidof(IDXGIKeyedMutex),
-            reinterpret_cast<void**>(&keyedMutexes_[slot]));
-        if (FAILED(hr)) {
-            failureStage = FCS_RESOURCE_STAGE_KEYED_MUTEX;
-            break;
+        if (vulkan) {
+            failedStep = L"ID3D11Device::CreateQuery";
+            const D3D11_QUERY_DESC query{D3D11_QUERY_EVENT, 0};
+            hr = device_->CreateQuery(&query, &plainConsumerQueries_[slot]);
+            if (FAILED(hr)) {
+                failureStage = FCS_RESOURCE_STAGE_CREATE_QUERY;
+                break;
+            }
+        } else {
+            failedStep = L"ID3D11Texture2D::QueryInterface(IDXGIKeyedMutex)";
+            hr = sharedTextures_[slot]->QueryInterface(
+                __uuidof(IDXGIKeyedMutex),
+                reinterpret_cast<void**>(&keyedMutexes_[slot]));
+            if (FAILED(hr)) {
+                failureStage = FCS_RESOURCE_STAGE_KEYED_MUTEX;
+                break;
+            }
         }
-        if (requestedMode == FCS_SHARING_HOST_NT_NAME) {
+        if (requestedMode == FCS_SHARING_HOST_NT_NAME || vulkan) {
             IDXGIResource1* resource = nullptr;
             failedStep = L"ID3D11Texture2D::QueryInterface(IDXGIResource1)";
             hr = sharedTextures_[slot]->QueryInterface(
@@ -297,7 +325,7 @@ bool PreviewRenderer::CreateHostOwnedViewer(
                 break;
             }
             swprintf_s(response.names[slot], 96,
-                       L"Local\\FCS5.HostTexture.%lu.%I64x.%u",
+                       L"Local\\FCS7.HostTexture.%lu.%I64x.%u",
                        static_cast<unsigned long>(GetCurrentProcessId()),
                        static_cast<unsigned long long>(
                            metadata.resourceRequestId),
@@ -346,7 +374,7 @@ bool PreviewRenderer::CreateHostOwnedViewer(
         if (failureStage == FCS_RESOURCE_STAGE_FIND_ADAPTER) {
             lastFailure_.error = adapterFailure.error;
         } else if (requestedMode != FCS_SHARING_HOST_NT_NAME &&
-                   requestedMode != FCS_SHARING_HOST_LEGACY_HANDLE) {
+                   requestedMode != FCS_SHARING_HOST_LEGACY_HANDLE && !vulkan) {
             lastFailure_.error = S_OK;
         }
         const LONG64 failedRequest = metadata.resourceRequestId;
@@ -540,6 +568,7 @@ bool PreviewRenderer::EnsureViewer(CaptureSession& session,
     if (metadata.generation == openGeneration_) return device_ != nullptr;
     const bool hostOwnedMode =
         metadata.sharingMode == FCS_SHARING_HOST_NT_NAME ||
+        metadata.sharingMode == FCS_SHARING_HOST_VULKAN_NT ||
         metadata.sharingMode == FCS_SHARING_HOST_LEGACY_HANDLE;
     if (hostOwnedMode &&
         metadata.resourceRequestId == ownedHostRequestId_ &&

@@ -5,7 +5,7 @@
 
 static constexpr uint32_t FCS_MAGIC = 0x35534346u; // "FCS5"
 // Keep the family marker; the version and object namespace reject older hooks.
-static constexpr uint16_t FCS_VERSION = 6;
+static constexpr uint16_t FCS_VERSION = 7;
 static constexpr uint32_t FCS_SLOT_COUNT = 3;
 
 enum FcsSharingMode : uint32_t {
@@ -29,6 +29,10 @@ enum FcsSharingMode : uint32_t {
     // Completed CPU-readable frames live in named page-file mappings. The
     // producer keeps each published slot immutable until its exact frame ACK.
     FCS_SHARING_READBACK_MEMORY = 7,
+    // Native controller-owned NT textures imported through DXVK's Vulkan
+    // interface. Fences and exact per-slot ACKs protect both GPU owners;
+    // no frame pixels pass through system memory.
+    FCS_SHARING_HOST_VULKAN_NT = 8,
 };
 
 enum FcsState : LONG {
@@ -78,6 +82,12 @@ enum FcsCommand : LONG {
     // readback selected across automatic resize; explicit Resume clears it.
     FCS_COMMAND_REJECT_PRODUCER_PLAIN = 1024,
     FCS_COMMAND_TEST_REJECT_VIEWER_PLAIN = 2048,
+    // Remember an unavailable Vulkan/native import until explicit Resume.
+    FCS_COMMAND_REJECT_VULKAN = 4096,
+    // Test-only unsupported-interoperability path; Resume preserves it.
+    FCS_COMMAND_TEST_REJECT_VULKAN = 8192,
+    // Test-only native/Vulkan import rejection after a real host allocation.
+    FCS_COMMAND_TEST_REJECT_VULKAN_IMPORT = 16384,
 };
 
 enum FcsResourceStage : uint32_t {
@@ -95,6 +105,9 @@ enum FcsResourceStage : uint32_t {
     FCS_RESOURCE_STAGE_OPEN_SHARED_LEGACY = 11,
     FCS_RESOURCE_STAGE_CREATE_QUERY = 12,
     FCS_RESOURCE_STAGE_QUERY_COMPLETION = 13,
+    FCS_RESOURCE_STAGE_VULKAN_IMPORT = 14,
+    FCS_RESOURCE_STAGE_VULKAN_SUBMIT = 15,
+    FCS_RESOURCE_STAGE_VULKAN_COMPLETION = 16,
 };
 
 // This structure lives in a named page-file mapping shared by the controller
@@ -121,6 +134,7 @@ struct alignas(64) FcsIpcV1 {
     // and slotAckRingId matches the ring's resourceRequestId. The latter
     // is a stable resource-generation token, unlike the metadata seqlock.
     // Keyed-mutex modes ignore these fields.
+    // The Vulkan transport uses the same exact-frame ACK contract.
     volatile LONG64 slotAckSequence[FCS_SLOT_COUNT];
     volatile LONG64 slotAckRingId[FCS_SLOT_COUNT];
     wchar_t sharedNames[FCS_SLOT_COUNT][96];
@@ -144,6 +158,8 @@ struct alignas(64) FcsIpcV1 {
     volatile LONG hostLegacyPathError;
     // Producer-owned request token. A new value means the previous host-owned
     // ring is no longer in use by the game and may be released by the host.
+    // Retired Vulkan copies may finish afterward; retained NT imports keep
+    // their allocations alive independently of the host's original handles.
     volatile LONG64 resourceRequestId;
     uint32_t hostRequestedSharingMode;
     // Host-owned response packet with an independent seqlock. Keeping this
@@ -181,13 +197,13 @@ struct alignas(64) FcsIpcV1 {
 static_assert(sizeof(FcsIpcV1) < 4096, "IPC structure must fit in one mapping page");
 
 inline void FcsMappingName(wchar_t* output, DWORD pid) {
-    wsprintfW(output, L"Local\\FCS6.Control.%lu", static_cast<unsigned long>(pid));
+    wsprintfW(output, L"Local\\FCS7.Control.%lu", static_cast<unsigned long>(pid));
 }
 
 inline void FcsReadyEventName(wchar_t* output, DWORD pid) {
-    wsprintfW(output, L"Local\\FCS6.Ready.%lu", static_cast<unsigned long>(pid));
+    wsprintfW(output, L"Local\\FCS7.Ready.%lu", static_cast<unsigned long>(pid));
 }
 
 inline void FcsFrameEventName(wchar_t* output, DWORD pid) {
-    wsprintfW(output, L"Local\\FCS6.Frame.%lu", static_cast<unsigned long>(pid));
+    wsprintfW(output, L"Local\\FCS7.Frame.%lu", static_cast<unsigned long>(pid));
 }

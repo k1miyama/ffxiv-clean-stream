@@ -53,7 +53,8 @@ To capture only the selected apps, avoid also capturing desktop audio.
 
 - **Overlay still visible:** make sure your sharing or recording software is capturing **FFXIV Clean Stream**. Restart FFXIV, wait for the overlay, then start Clean Stream again.
 - **No sound:** check the selected apps, finish VB-CABLE setup, and enable audio capture for Clean Stream in your sharing or recording software.
-- **An error appears:** click **Copy error** and paste it into a [bug report](https://github.com/k1miyama/ffxiv-clean-stream/issues/new/choose). For capture errors, you can also click **Save error**, choose a location, and attach the `.txt` report.
+- **An error appears:** click **Copy error** and paste it into a [bug report](https://github.com/k1miyama/ffxiv-clean-stream/issues/new/choose). You can also click **Save report** and attach the `.txt` file.
+- **The sharing window stutters:** save a report, return to FFXIV and play normally for about 10 seconds, then save another. Attach both `.txt` files to your bug report.
 
 ## Update
 

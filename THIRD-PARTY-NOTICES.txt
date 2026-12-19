@@ -6,6 +6,21 @@ Repository: https://github.com/TsudaKageyu/minhook
 Included commit: d94c64d32ea37bc4f5ee47d580709f70c6fb6080
 License: BSD 2-Clause (the complete license is included as MinHook-LICENSE.txt)
 
+DXVK public Vulkan interoperability interface declarations
+Copyright (c) 2017 Philip Rebohle; (c) 2019 Joshua Ashton; (c) 2019 Robin
+Kertels; (c) 2023 Jeffrey Ellison.
+Source: https://github.com/doitsujin/dxvk/tree/v2.4.1
+License: zlib/libpng (included as DXVK-LICENSE.txt).
+The interface declarations are extracted for interoperability. DXVK binaries
+are not bundled or installed by this app.
+
+Vulkan-Headers
+Copyright 2014-2024 The Khronos Group Inc.
+Source: https://github.com/KhronosGroup/Vulkan-Headers
+Included commit: 46dc0f6e514f5730784bb2cac2a7c731636839e8
+License: Apache 2.0 (included as Vulkan-Headers-LICENSE.txt).
+Only build-time API declarations are used; no Vulkan SDK or runtime is bundled.
+
 OBS Studio was consulted as an architectural reference only. No OBS source or
 binary is copied, linked, or distributed in this package.
 

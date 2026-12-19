@@ -105,10 +105,32 @@ constexpr Translation kTranslations[] = {
     {L"Preparing selected app audio...", L"正在连接勾选应用的声音…"},
     {L"Copy error", L"复制错误"},
     {L"Copied!", L"已复制！"},
-    {L"Save error", L"保存错误"},
+    {L"Save report", L"保存报告"},
     {L"Saved!", L"已保存！"},
     {L"Save failed", L"保存失败"},
-    {L"Save error report", L"保存错误报告"},
+    {L"Save capture report", L"保存捕获报告"},
+    {L"\r\n\r\nReport snapshot UTC: %04u-%02u-%02uT%02u:%02u:%02u.%03uZ\r\n",
+     L"\r\n\r\n报告时间（UTC）：%04u-%02u-%02uT%02u:%02u:%02u.%03uZ\r\n"},
+    {L"Snapshot QPC: %lld\r\nQPC frequency: %lld\r\n", L"快照 QPC：%lld\r\nQPC 频率：%lld\r\n"},
+    {L"Capture target PID: %lu; controller PID: %lu\r\n", L"游戏进程 PID：%lu；控制器 PID：%lu\r\n"},
+    {L"Capture state: %ld; stopped: %ld; HRESULT: 0x%08lX\r\n", L"画面状态：%ld；已停止：%ld；HRESULT：0x%08lX\r\n"},
+    {L"Sharing mode: %u (%s)\r\nFrame: %ux%u; Format: %u; samples: %u\r\n",
+     L"共享方式：%u（%s）\r\n画面：%ux%u；格式：%u；采样数：%u\r\n"},
+    {L"Resource request: %lld; generation: %lld\r\n", L"资源请求：%lld；画面版本：%lld\r\n"},
+    {L"Capture metadata: unavailable\r\n", L"画面信息：暂时无法读取\r\n"},
+    {L"Producer Presents: %lld\r\nCapture submissions: %lld\r\nProducer busy drops: %lld\r\nPublished frame ID: %lld\r\nLast frame QPC: %lld\r\n",
+     L"游戏 Present 次数：%lld\r\n画面复制提交数：%lld\r\n游戏忙碌跳帧数：%lld\r\n已发布帧编号：%lld\r\n最后一帧 QPC：%lld\r\n"},
+    {L"Preview statistics epoch QPC: %lld\r\nAccepted preview Presents (S_OK): %llu\r\nBusy preview Present retries: %llu\r\n",
+     L"共享窗口统计起点 QPC：%lld\r\n共享窗口 Present 成功数（S_OK）：%llu\r\n共享窗口 Present 忙碌重试数：%llu\r\n"},
+    {L"Preview swap effect: %u; swap flags: 0x%08X; Present flags: 0x%08X\r\n",
+     L"共享窗口交换方式：%u；交换标志：0x%08X；Present 标志：0x%08X\r\n"},
+    {L"Preview swap chain: unavailable\r\n", L"共享窗口交换链：暂时无法读取\r\n"},
+    {L"\r\nComparison interval: previous report completion to current snapshot\r\nPrevious report completion QPC: %lld\r\nPrevious completion target PID: %lu\r\nPrevious completion state: %ld; stopped: %ld\r\nPrevious completion Producer Presents: %lld\r\nPrevious completion capture submissions: %lld\r\nPrevious completion producer busy drops: %lld\r\nPrevious completion preview epoch QPC: %lld\r\nPrevious completion accepted preview Presents (S_OK): %llu\r\nPrevious completion busy Present retries: %llu\r\n",
+     L"\r\n比较区间：上次保存操作完成后，到本次快照时\r\n上次保存完成 QPC：%lld\r\n上次完成时的游戏 PID：%lu\r\n上次完成时的状态：%ld；已停止：%ld\r\n上次完成时的游戏 Present 次数：%lld\r\n上次完成时的复制提交数：%lld\r\n上次完成时的游戏忙碌跳帧数：%lld\r\n上次完成时的共享窗口统计起点 QPC：%lld\r\n上次完成时的共享窗口 Present 成功数（S_OK）：%llu\r\n上次完成时的共享窗口 Present 忙碌重试数：%llu\r\n"},
+    {L"This interval excludes the previous report's runtime inventory, Save dialog and file I/O. Use it only when the target, preview epoch and capture state match and capture stayed unchanged.\r\n",
+     L"此区间不包含上次收集运行环境、操作保存对话框和写入文件的时间。请仅在游戏进程、共享窗口统计起点和画面状态相同，且期间未暂停或重启捕获时比较。\r\n"},
+    {L"Counters are cumulative within their session/resource epoch; compare reports only when the target and epoch match. Accepted Presents are not viewer-delivered frames; busy retries are not dropped-frame counts.\r\n",
+     L"计数在当前会话或资源周期内累计，请仅比较游戏进程和统计起点相同的报告。Present 成功数不等于观众实际看到的帧数，忙碌重试数也不等于丢帧数。\r\n"},
     {L"Text files (*.txt)\0*.txt\0\0", L"文本文件 (*.txt)\0*.txt\0\0"},
     {L"Copy failed", L"复制失败"},
     {L"FFXIV Clean Stream could not reserve its controller session.",
@@ -193,6 +215,8 @@ constexpr Translation kTranslations[] = {
     {L"The named GPU-sharing path was rejected; preparing the compatibility ring instead...", L"正在尝试另一种方式连接游戏画面…"},
     {L"Clean frames are reaching the preview using controller-owned GPU sharing.", L"游戏画面已连接。"},
     {L"Clean frames are reaching the preview using controller-owned compatibility sharing.", L"游戏画面已连接。"},
+    {L"Preparing direct GPU capture for the sharing window...", L"正在连接游戏画面…"},
+    {L"Clean frames are reaching the sharing window through direct GPU capture.", L"游戏画面已连接。"},
     {L"Could not get FFXIV's Direct3D 11 device.", L"无法读取游戏画面，请重新启动游戏后重试。"},
     {L"Could not get FFXIV's Direct3D context.", L"无法读取游戏画面，请重新启动游戏后重试。"},
     {L"Could not identify the GPU used by FFXIV.", L"找不到游戏使用的显卡，请重新启动游戏后重试。"},
@@ -220,6 +244,8 @@ constexpr Translation kTranslations[] = {
     {L"waiting for preview resources", L"等待预览窗口准备画面"},
     {L"preview legacy", L"预览窗口传统共享"},
     {L"producer plain legacy", L"游戏普通传统共享"},
+    {L"compatibility frame copying", L"兼容画面传输"},
+    {L"DXVK native GPU sharing", L"DXVK GPU 画面传输"},
     {L"\r\nSharing mode: %u (%s)\r\nFrame: %ux%u; Format: %u; samples: %u"
      L"\r\nFailed generation: %lld; request: %lld; requested host mode: %u"
      L"\r\nGPU LUID: 0x%016llX\r\n",
@@ -305,6 +331,25 @@ void LocalizeDiagnostic(UiLanguage language, const wchar_t* english,
         // message before translating; retain unknown/malformed text verbatim.
         unsigned long nt = 0, legacy = 0, name = 0, handle = 0, host = 0, plain = 0;
         int end = 0;
+        constexpr wchar_t vulkanFallbackPrefix[] =
+            L"Using compatibility capture. Direct GPU capture failed at ";
+        if (wcsncmp(english, vulkanFallbackPrefix, _countof(vulkanFallbackPrefix) - 1) == 0) {
+            const wchar_t* step = english + _countof(vulkanFallbackPrefix) - 1;
+            const wchar_t* code = wcsstr(step, L" (0x");
+            unsigned long gpuError = 0;
+            long vulkanResult = 0;
+            if (code && code > step && code - step < 128 &&
+                swscanf(code, L" (0x%lX; Vulkan %ld).%n",
+                    &gpuError, &vulkanResult, &end) == 2 && end > 0 && !code[end]) {
+                wchar_t failedStep[128]{};
+                wcsncpy_s(failedStep, step, static_cast<size_t>(code - step));
+                _snwprintf_s(output, outputChars, _TRUNCATE,
+                    L"已切换到兼容画面传输。GPU 传输失败：%s（0x%08lX；Vulkan %ld）。",
+                    UiText(language, failedStep), gpuError, vulkanResult);
+                return;
+            }
+            end = 0;
+        }
         constexpr wchar_t readbackPrefix[] = L"Compatibility capture failed at ";
         if (wcsncmp(english, readbackPrefix, _countof(readbackPrefix) - 1) == 0) {
             const wchar_t* step = english + _countof(readbackPrefix) - 1;

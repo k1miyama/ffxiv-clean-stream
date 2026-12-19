@@ -33,6 +33,8 @@ $packageFiles = @(
     [pscustomobject]@{ Source = "build\FfxivCleanStreamHook64.dll"; Destination = "FfxivCleanStreamHook64.dll" },
     [pscustomobject]@{ Source = "LICENSE.txt"; Destination = "LICENSE.txt" },
     [pscustomobject]@{ Source = "third_party\minhook\LICENSE.txt"; Destination = "MinHook-LICENSE.txt" },
+    [pscustomobject]@{ Source = "third_party\dxvk\LICENSE"; Destination = "DXVK-LICENSE.txt" },
+    [pscustomobject]@{ Source = "third_party\vulkan\LICENSE.txt"; Destination = "Vulkan-Headers-LICENSE.txt" },
     [pscustomobject]@{ Source = "README.md"; Destination = "README.md" },
     [pscustomobject]@{ Source = "README.zh-CN.md"; Destination = "README.zh-CN.md" },
     [pscustomobject]@{ Source = "THIRD-PARTY-NOTICES.txt"; Destination = "THIRD-PARTY-NOTICES.txt" }
